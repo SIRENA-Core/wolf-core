@@ -35,6 +35,94 @@ std::string trim(std::string s) {
 
 std::string plain_text(const std::string& text);
 
+namespace {
+void add_title_picture(std::vector<TitlePicture>& pictures, const Command& command) {
+    if (command.args.size() < 3) return;
+    const auto action = command.args[0] & 15;
+    const auto id = command.args[1];
+    if (action == 2) {
+        std::erase_if(pictures, [id](const auto& picture) { return picture.id == id; });
+        return;
+    }
+    if (action != 0 || command.texts.empty() || command.args.size() < 11) return;
+    TitlePicture picture;
+    picture.id = id;
+    picture.file = command.texts.front();
+    picture.position = command.args[2];
+    picture.opacity = command.args[6];
+    picture.x = command.args[7];
+    picture.y = command.args[8];
+    picture.scale = command.args[9];
+    picture.angle = command.args[10];
+    auto found = std::find_if(pictures.begin(), pictures.end(), [id](const auto& item) {
+        return item.id == id;
+    });
+    if (found == pictures.end()) pictures.push_back(std::move(picture));
+    else *found = std::move(picture);
+}
+
+// Resolve the first branch of title conditions. WOLF title pages commonly use
+// a variable condition to choose an initial picture (for example a dark,
+// monochrome, or colour layer). This is deliberately structural: it does not
+// assume any game's asset names or variable addresses.
+std::vector<TitlePicture> initial_title_pictures(const std::vector<Command>& commands,
+                                                 size_t begin, size_t end, uint8_t indent) {
+    std::vector<TitlePicture> pictures;
+    size_t i = begin;
+    while (i < end) {
+        const auto& command = commands[i];
+        if (command.indent < indent) break;
+        if (command.indent > indent) { ++i; continue; }
+        if (command.opcode == 111 || command.opcode == 112) {
+            size_t branch_start = end, branch_end = end, after = end;
+            bool selected = false;
+            for (size_t j = i + 1; j < end; ++j) {
+                const auto& branch = commands[j];
+                if (branch.indent != indent) continue;
+                if (branch.opcode == 401 && !selected && !branch.args.empty() &&
+                    branch.args.front() == 1) {
+                    branch_start = j + 1;
+                    selected = true;
+                }
+                if (selected && branch.opcode == 401 && j >= branch_start) {
+                    branch_end = j;
+                    break;
+                }
+                if (selected && branch.opcode == 499) {
+                    branch_end = j;
+                    after = j + 1;
+                    break;
+                }
+            }
+            if (selected) {
+                for (size_t j = branch_end; j < end; ++j) {
+                    if (commands[j].indent == indent && commands[j].opcode == 499) {
+                        after = j + 1;
+                        break;
+                    }
+                }
+            }
+            if (selected) {
+                auto branch_pictures = initial_title_pictures(commands, branch_start, branch_end,
+                                                              indent + 1);
+                for (auto& picture : branch_pictures) {
+                    auto found = std::find_if(pictures.begin(), pictures.end(), [&](const auto& item) {
+                        return item.id == picture.id;
+                    });
+                    if (found == pictures.end()) pictures.push_back(std::move(picture));
+                    else *found = std::move(picture);
+                }
+            }
+            i = after == end ? end : after;
+            continue;
+        }
+        if (command.opcode == 150) add_title_picture(pictures, command);
+        ++i;
+    }
+    return pictures;
+}
+} // namespace
+
 std::vector<Choice> read_choices(const std::vector<Command>& commands, size_t& index) {
     const auto& menu = commands[index];
     auto count = menu.texts.size();
@@ -127,14 +215,11 @@ Title read_title(const fs::path& data) {
                             image = c.texts.front();
                         if (c.indent) continue;
                         if (c.opcode == 102 && !image.empty()) {
-                            auto title_image = asset(data, image, ".png");
-                            // WOLF title scenes commonly fade from the dark base layer
-                            // (タイトル1) to the coloured layer (タイトル3). The
-                            // original game starts on the dark layer, so prefer it
-                            // when the conventional asset is present.
-                            const auto dark = data / "SystemFile" / "タイトル1.png";
-                            if (fs::is_regular_file(dark)) title_image = fs::canonical(dark);
-                            return {title_image, read_choices(page.commands, i)};
+                            auto pictures = initial_title_pictures(page.commands, 0, i, 0);
+                            auto title_image = pictures.empty() ? asset(data, image, ".png")
+                                : asset(data, pictures.front().file, ".png");
+                            return {title_image, read_choices(page.commands, i), page.commands,
+                                    std::move(pictures)};
                         }
                     }
                 }

@@ -142,9 +142,21 @@ struct Choice {
     std::vector<Command> commands;
 };
 std::vector<Choice> read_choices(const std::vector<Command>& commands, size_t& index);
+struct TitlePicture {
+    int id = 0;
+    std::string file;
+    int position = 0;
+    int x = 0;
+    int y = 0;
+    int opacity = 255;
+    int scale = 100;
+    int angle = 0;
+};
 struct Title {
     fs::path image;
     std::vector<Choice> choices;
+    std::vector<Command> commands;
+    std::vector<TitlePicture> initial_pictures;
 };
 struct Destination {
     std::string name;
