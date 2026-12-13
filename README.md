@@ -44,4 +44,4 @@ Android JNI 和 Tyranor Next 启动协议属于独立的 wolf-runtime-android �
 
 ## 许可证
 
-项目自身代码沿用当前仓库的许可证文件。第三方 LZ4、SDL3、SDL_ttf、stb_vorbis 和 nlohmann/json 按各自许可证使用。
+第三方 LZ4、SDL3、SDL_ttf、stb_vorbis 和 nlohmann/json 按各自许可证使用。项目许可证和完整 NOTICE 需要在首次公开发布前补齐。

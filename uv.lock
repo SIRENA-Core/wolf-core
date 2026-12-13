@@ -51,7 +51,7 @@ wheels = [
 ]
 
 [[package]]
-name = "tyranor-next-wolf-tools"
+name = "wolf-core-tools"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
