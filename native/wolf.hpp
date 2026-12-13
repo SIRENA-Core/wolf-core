@@ -3,7 +3,9 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -13,6 +15,11 @@ namespace fs = std::filesystem;
 using std::uint32_t;
 using std::uint8_t;
 using Args = std::vector<std::int32_t>;
+using ByteDecoder = std::function<std::string(std::span<const std::uint8_t>)>;
+
+void set_text_decoder(ByteDecoder decoder);
+std::string decode_text(std::span<const std::uint8_t> bytes);
+void set_archive_name_decoder(ByteDecoder decoder);
 
 struct WolfArchiveEntry {
     std::string path;
@@ -38,6 +45,9 @@ public:
 
     // Read a decoded file by its slash-separated archive path.
     std::vector<std::uint8_t> read(std::string_view path) const;
+
+    // Materialize a private copy without changing the original archive.
+    void extract_to(const fs::path& output) const;
 
 private:
     std::vector<std::uint8_t> bytes;

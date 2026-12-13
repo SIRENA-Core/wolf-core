@@ -14,6 +14,6 @@
 
 - WOLF RPG 2.20 之后的 DX6、DX8 和后续自定义加密变体
 - 封包写入、覆盖和修改原游戏文件
-- Android 端完整 CP932 编码器
+- `wolf-core` 本身不绑定 Android 字符集实现；Android 宿主通过 `set_archive_name_decoder` 和 `set_text_decoder` 提供 Shift-JIS/GBK 解码
 
 实现对照了公开的 [WOLF RPG 文件格式资料](https://github.com/djytw/wolf-rpg-formats) 与 [wolftools](https://github.com/popupie/wolftools) 的 DX5 目录/压缩规则，但没有把商业游戏资源或第三方仓库代码放入本仓库。

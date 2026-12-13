@@ -7,6 +7,7 @@
 #include <span>
 #include <stdexcept>
 #include <string_view>
+#include <utility>
 
 namespace wolf {
 namespace {
@@ -38,29 +39,48 @@ std::vector<uint8_t> unpack(const fs::path& path, std::span<const uint8_t> prefi
     return data;
 }
 
-bool valid_utf8(std::span<const uint8_t> bytes) {
-    for (size_t i = 0; i < bytes.size();) {
-        auto b = bytes[i++];
-        if (b < 0x80) continue;
-        if (b < 0xc2 || b > 0xf4) return false;
-        const size_t n = b < 0xe0 ? 1 : b < 0xf0 ? 2 : 3;
-        if (bytes.size() - i < n) return false;
-        auto next = bytes[i];
-        if ((b == 0xe0 && next < 0xa0) || (b == 0xed && next >= 0xa0) ||
-            (b == 0xf0 && next < 0x90) || (b == 0xf4 && next >= 0x90)) return false;
-        for (size_t j = 0; j < n; ++j)
-            if ((bytes[i++] & 0xc0) != 0x80) return false;
-    }
-    return true;
+struct MapPayload {
+    std::vector<uint8_t> data;
+    uint32_t version = 0;
+};
+
+MapPayload unpack_map(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in) throw std::runtime_error("Cannot read map: " + utf8(path.filename()));
+    const auto size = in.tellg();
+    if (size < std::streampos(25)) throw std::runtime_error("Map header is truncated");
+    std::vector<uint8_t> file(static_cast<size_t>(size));
+    in.seekg(0);
+    if (!in.read(reinterpret_cast<char*>(file.data()), size) ||
+        !std::equal(std::begin(map_prefix), std::begin(map_prefix) + 16, file.begin()) ||
+        (file[16] != 0 && file[16] != 0x55) || little(file.data() + 20) < 0x64)
+        throw std::runtime_error("Invalid or unsupported map header: " + utf8(path.filename()));
+    const auto version = little(file.data() + 20);
+    if (version == 0x64)
+        return {{file.begin() + 25, file.end()}, version};
+    if (version < 0x65 || file.size() < 33)
+        throw std::runtime_error("Unsupported map version: " + utf8(path.filename()));
+    const auto raw = little(file.data() + 25);
+    const auto packed = little(file.data() + 29);
+    if (raw < 4 || raw > max_bytes || !packed || packed > max_bytes ||
+        file.size() != 33ull + packed)
+        throw std::runtime_error("Compressed map size mismatch");
+    std::vector<uint8_t> data(raw);
+    if (LZ4_decompress_safe(reinterpret_cast<const char*>(file.data() + 33),
+                            reinterpret_cast<char*>(data.data()), int(packed), int(raw)) != int(raw))
+        throw std::runtime_error("Invalid compressed map");
+    return {std::move(data), version};
 }
 
 class Reader {
     std::span<const uint8_t> bytes;
     size_t pos = 0;
     uint32_t budget = 100'000;
+    bool extended = false;
 
 public:
-    explicit Reader(std::span<const uint8_t> data) : bytes(data) {}
+    explicit Reader(std::span<const uint8_t> data, bool extended_format = false)
+        : bytes(data), extended(extended_format) {}
     [[noreturn]] void fail(std::string_view reason) const {
         throw std::runtime_error(std::string(reason) + " at unpacked offset " + std::to_string(pos));
     }
@@ -74,7 +94,10 @@ public:
     uint8_t byte() { return take(1)[0]; }
     uint32_t word() { return little(take(4).data()); }
     void expect(uint8_t value) {
-        if (byte() != value) fail("Unexpected marker");
+        const auto actual = byte();
+        if (actual != value)
+            fail("Unexpected marker, expected " + std::to_string(value) +
+                 ", got " + std::to_string(actual));
     }
     uint32_t records(uint32_t count) {
         if (count > budget) fail("Record limit exceeded");
@@ -92,8 +115,11 @@ public:
         if (!n || n > 1024 * 1024) fail("Bad string length");
         auto s = take(n - 1);
         expect(0);
-        if (!valid_utf8(s)) fail("Invalid UTF-8");
-        return {reinterpret_cast<const char*>(s.data()), s.size()};
+        try {
+            return decode_text(s);
+        } catch (const std::exception&) {
+            fail("Invalid text encoding");
+        }
     }
     Route route() {
         Route result;
@@ -118,7 +144,7 @@ public:
         auto flag = byte();
         if (flag == 1) c.route = route();
         else if (flag != 0) fail("Unknown route flag");
-        expect(0);
+        if (extended) take(byte());
         return c;
     }
     Page page() {
@@ -165,16 +191,17 @@ std::string utf8(const fs::path& path) {
 }
 
 Map read_map(const fs::path& path, bool full) {
-    const auto data = unpack(path, map_prefix);
-    Reader r(data);
+    const auto payload = unpack_map(path);
+    const auto& data = payload.data;
+    Reader r(data, payload.version >= 0x67);
     r.text();
     Map map;
     map.tileset = r.word();
     map.width = r.word();
     map.height = r.word();
     map.event_count = r.word();
-    map.layers = r.word();
-    r.word(); // additional layer metadata
+    map.layers = payload.version >= 0x67 ? r.word() : 3;
+    if (payload.version >= 0x67) r.word(); // additional layer metadata
     const auto cells = std::uint64_t(map.width) * map.height;
     if (!cells || !map.layers || !r.left() || cells > (r.left() - 1) / 4 / map.layers)
         r.fail("Invalid map dimensions");

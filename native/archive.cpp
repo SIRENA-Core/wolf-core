@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -26,6 +27,7 @@ constexpr std::size_t file_header_size = 44;
 constexpr std::size_t directory_size = 16;
 
 using Bytes = std::vector<std::uint8_t>;
+ByteDecoder archive_name_decoder;
 
 std::uint16_t little16(const std::uint8_t* bytes) {
     return std::uint16_t(bytes[0]) | (std::uint16_t(bytes[1]) << 8);
@@ -139,6 +141,7 @@ std::string hex_name(std::span<const std::uint8_t> bytes) {
 
 std::string decode_name(std::span<const std::uint8_t> bytes, std::uint32_t code_page) {
     if (code_page != 932) return hex_name(bytes);
+    if (archive_name_decoder) return archive_name_decoder(bytes);
     if (std::all_of(bytes.begin(), bytes.end(), [](std::uint8_t byte) { return byte < 0x80; }))
         return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
 #ifdef _WIN32
@@ -298,7 +301,19 @@ std::string normalize_path(std::string_view source) {
     }
     return path;
 }
+
+fs::path safe_output_path(const fs::path& root, std::string_view relative_name) {
+    auto relative = fs::path(std::u8string(relative_name.begin(), relative_name.end()));
+    if (relative.has_root_path() || relative.empty() ||
+        std::find(relative.begin(), relative.end(), fs::path("..")) != relative.end())
+        throw std::runtime_error("unsafe WOLF archive output path");
+    return root / relative;
+}
 } // namespace
+
+void set_archive_name_decoder(ByteDecoder decoder) {
+    archive_name_decoder = std::move(decoder);
+}
 
 WolfArchive WolfArchive::open(const fs::path& path) {
     std::ifstream input(path, std::ios::binary | std::ios::ate);
@@ -350,5 +365,27 @@ std::vector<std::uint8_t> WolfArchive::read(std::string_view source_path) const 
     if (decoded.size() != payload->data_size)
         throw std::runtime_error("uncompressed WOLF archive size mismatch: " + path);
     return decoded;
+}
+
+void WolfArchive::extract_to(const fs::path& output) const {
+    fs::create_directories(output);
+    std::unordered_set<std::string> written;
+    for (const auto& entry : archive_entries) {
+        const auto destination = safe_output_path(output, entry.path);
+        if (entry.directory) {
+            fs::create_directories(destination);
+            continue;
+        }
+        if (!written.insert(entry.path).second)
+            throw std::runtime_error("duplicate decoded WOLF archive path: " + entry.path);
+        fs::create_directories(destination.parent_path());
+        std::ofstream file(destination, std::ios::binary | std::ios::trunc);
+        if (!file) throw std::runtime_error("cannot create extracted WOLF file: " + entry.path);
+        const auto data = read(entry.path);
+        if (!data.empty())
+            file.write(reinterpret_cast<const char*>(data.data()),
+                       static_cast<std::streamsize>(data.size()));
+        if (!file) throw std::runtime_error("cannot write extracted WOLF file: " + entry.path);
+    }
 }
 } // namespace wolf

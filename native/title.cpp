@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <regex>
 #include <stdexcept>
+#include <vector>
 
 namespace wolf {
 fs::path asset(const fs::path& data, std::string name, const char* suffix) {
@@ -86,21 +87,58 @@ std::string plain_text(const std::string& text) {
 }
 
 Title read_title(const fs::path& data) {
-    auto map = read_map(asset(data, "MapData/TitleMap.mps", ".mps"));
-    for (const auto& event : map.events) {
-        for (const auto& page : event.pages) {
-            std::string image;
-            for (size_t i = 0; i < page.commands.size(); ++i) {
-                const auto& c = page.commands[i];
-                if (c.indent) continue;
-                if (c.opcode == 150 && !c.args.empty() && c.args.front() == 0 && !c.texts.empty())
-                    image = c.texts.front();
-                if (c.opcode == 102 && !image.empty())
-                    return {asset(data, image, ".png"), read_choices(page.commands, i)};
-            }
+    std::vector<fs::path> candidates;
+    const auto conventional = data / "MapData" / "TitleMap.mps";
+    if (fs::is_regular_file(conventional)) candidates.push_back(conventional);
+    if (fs::is_directory(data / "MapData")) {
+        for (const auto& entry : fs::directory_iterator(data / "MapData")) {
+            if (!entry.is_regular_file() || entry.path().extension() != ".mps" ||
+                entry.path() == conventional)
+                continue;
+            candidates.push_back(entry.path());
         }
     }
-    throw std::runtime_error("No supported title menu");
+    std::sort(candidates.begin(), candidates.end(), [](const auto& left, const auto& right) {
+        const auto priority = [](const fs::path& path) {
+            const auto name = utf8(path.filename());
+            return name.find("title") != std::string::npos || name.find("タイトル") != std::string::npos ? 0 : 1;
+        };
+        if (priority(left) != priority(right)) return priority(left) < priority(right);
+        return utf8(left.filename()) < utf8(right.filename());
+    });
+    std::string last_error;
+    std::string preferred_error;
+    for (const auto& path : candidates) {
+        const auto name = utf8(path.filename());
+        const auto preferred = name.find("title") != std::string::npos ||
+                               name.find("タイトル") != std::string::npos;
+        try {
+            auto map = read_map(path);
+            for (const auto& event : map.events) {
+                for (const auto& page : event.pages) {
+                    std::string image;
+                    for (size_t i = 0; i < page.commands.size(); ++i) {
+                        const auto& c = page.commands[i];
+                        if (c.opcode == 150 && !c.args.empty() && c.args.front() == 0 && !c.texts.empty())
+                            image = c.texts.front();
+                        if (c.indent) continue;
+                        if (c.opcode == 102 && !image.empty())
+                            return {asset(data, image, ".png"), read_choices(page.commands, i)};
+                    }
+                }
+            }
+        } catch (const std::exception& error) {
+            // Title discovery is best-effort across game-specific map encodings.
+            const auto detail = name + ": " + error.what();
+            if (last_error.empty()) last_error = detail;
+            if (preferred) preferred_error = detail;
+        }
+    }
+    const auto& detail = preferred_error.empty() ? last_error : preferred_error;
+    if (!preferred_error.empty())
+        throw std::runtime_error("No supported title menu: " + detail);
+    throw std::runtime_error(detail.empty() ? "No supported title menu"
+                                            : "No supported title menu: " + detail);
 }
 
 Branch preview_branch(const fs::path& data, const Choice& choice) {
