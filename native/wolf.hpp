@@ -148,6 +148,9 @@ struct TitlePicture {
     int position = 0;
     int x = 0;
     int y = 0;
+    int columns = 1;
+    int rows = 1;
+    int pattern = 1;
     int opacity = 255;
     int scale = 100;
     int angle = 0;

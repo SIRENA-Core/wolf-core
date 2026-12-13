@@ -49,6 +49,9 @@ void add_title_picture(std::vector<TitlePicture>& pictures, const Command& comma
     picture.id = id;
     picture.file = command.texts.front();
     picture.position = command.args[2];
+    picture.columns = std::max(1, command.args[3]);
+    picture.rows = std::max(1, command.args[4]);
+    picture.pattern = std::max(1, command.args[5]);
     picture.opacity = command.args[6];
     picture.x = command.args[7];
     picture.y = command.args[8];
