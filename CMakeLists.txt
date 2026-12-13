@@ -33,8 +33,8 @@ else()
     add_compile_options(-Wall -Wextra -Wpedantic)
 endif()
 
-add_library(wolf_core STATIC native/map.cpp native/title.cpp native/world.cpp native/script.cpp
-                             native/effects.cpp native/map_scene.cpp)
+add_library(wolf_core STATIC native/archive.cpp native/map.cpp native/title.cpp native/world.cpp
+                             native/script.cpp native/effects.cpp native/map_scene.cpp)
 target_compile_features(wolf_core PUBLIC cxx_std_20)
 target_include_directories(wolf_core PUBLIC native)
 target_link_libraries(wolf_core PRIVATE wolf_lz4)

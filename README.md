@@ -2,7 +2,9 @@
 
 跨平台的 C++20 WOLF RPG 运行时核心。这个仓库不依赖 Android、Tyranor Next 或任何特定启动器，可以被桌面预览器、Android 宿主和其他平台适配层复用。
 
-当前验证样本是 WOLF RPG Editor 3.739 官方样例。已经支持散装目录中的部分地图、图块、角色、事件、变量、数据库、公共事件、选项、商店和音效流程。Data.wolf 封包、战斗和存读档仍在开发中。
+当前验证样本是 WOLF RPG Editor 3.739 官方样例，以及《狂父》WOLF RPG 2.10 的 `Data.wolf`。已经支持散装目录中的部分地图、图块、角色、事件、变量、数据库、公共事件、选项、商店和音效流程。
+
+`WolfArchive` 已能只读识别 DX v3/v4/v5 的 WOLF RPG 2.00-2.10 封包，解析目录树、解密文件表，并读取未压缩或 DX LZ 压缩文件。CP932 文件名在 Windows 上转换为 UTF-8；无法转换的名字使用稳定的十六进制占位名，避免一个坏文件名阻断整个封包。WOLF RPG 2.20+ 的 DX6/DX8 变体、战斗和存读档仍在开发中。
 
 ## 构建桌面工具
 
@@ -40,7 +42,13 @@ Android JNI 和 Tyranor Next 启动协议属于独立的 wolf-runtime-android �
 
 ## 资源与兼容范围
 
-运行时直接读取用户提供的游戏目录，仓库不包含游戏素材、存档或商业游戏资源。遇到 Data.wolf 时，当前检查器只报告文件大小和 unparsed。
+运行时直接读取用户提供的游戏目录，仓库不包含游戏素材、存档或商业游戏资源。遇到 Data.wolf 时，`wolf-probe GAME --archive` 会报告封包模式、目录/文件数量、样例路径，并实际读取 `BasicData/Game.dat`（如果存在）。直接传入 `Data.wolf` 也可以：
+
+```powershell
+.\build\Release\wolf-probe.exe 'E:\game\rpgmaker\丝绮拉工作室汉化合集\151002+狂父+v2.01\Data.wolf' --archive
+```
+
+Python 原生回归测试可通过 `WOLF_ARCHIVE` 指向真实封包后启用。
 
 ## 许可证
 

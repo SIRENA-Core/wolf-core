@@ -63,6 +63,43 @@ json inspect_title(const fs::path& data) {
     }
     return result;
 }
+
+json inspect_archive(const fs::path& path) {
+    const auto archive = wolf::WolfArchive::open(path);
+    json sample = json::array();
+    std::size_t files = 0, directories = 0;
+    for (const auto& entry : archive.entries()) {
+        if (entry.directory) {
+            ++directories;
+            continue;
+        }
+        ++files;
+        if (sample.size() < 24)
+            sample.push_back({{"path", entry.path}, {"bytes", entry.size},
+                              {"stored_bytes", entry.stored_size}});
+    }
+    json result = {{"bytes", fs::file_size(path)}, {"status", "ok"},
+                   {"mode", archive.mode()}, {"archive_version", archive.archive_version()},
+                   {"files", files}, {"directories", directories}, {"sample", sample}};
+    const auto game_file = std::find_if(archive.entries().begin(), archive.entries().end(),
+                                       [](const auto& entry) { return entry.path == "BasicData/Game.dat"; });
+    if (game_file != archive.entries().end()) {
+        const auto decoded = archive.read(game_file->path);
+        result["read_probe"] = {{"path", game_file->path},
+                                {"decoded_bytes", decoded.size()},
+                                {"matches_header", decoded.size() == game_file->size}};
+    }
+    const auto compressed_file = std::find_if(
+        archive.entries().begin(), archive.entries().end(),
+        [](const auto& entry) { return !entry.directory && entry.stored_size < entry.size; });
+    if (compressed_file != archive.entries().end()) {
+        const auto decoded = archive.read(compressed_file->path);
+        result["compressed_probe"] = {{"path", compressed_file->path},
+                                      {"decoded_bytes", decoded.size()},
+                                      {"matches_header", decoded.size() == compressed_file->size}};
+    }
+    return result;
+}
 } // namespace wolf
 
 #ifdef _WIN32
@@ -72,9 +109,15 @@ int main(int argc, char** argv)
 #endif
 try {
     auto option = argc == 3 ? wolf::utf8(argv[2]) : "";
-    if (argc < 2 || argc > 3 || (argc == 3 && option != "--events" && option != "--title" && option != "--runtime"))
-        throw std::runtime_error("Usage: wolf-probe GAME [--events|--title|--runtime]");
+    if (argc < 2 || argc > 3 || (argc == 3 && option != "--events" && option != "--title" &&
+                                 option != "--runtime" && option != "--archive"))
+        throw std::runtime_error("Usage: wolf-probe GAME [--events|--title|--runtime|--archive]");
     const fs::path game(argv[1]);
+    const auto archive_path = fs::is_regular_file(game) ? game : game / "Data.wolf";
+    if (option == "--archive") {
+        std::cout << wolf::inspect_archive(archive_path).dump() << '\n';
+        return 0;
+    }
     const auto data = game / "Data";
     if (option == "--title" || option == "--runtime") {
         auto report = option == "--title" ? wolf::inspect_title(data) : wolf::inspect_runtime(data);
@@ -82,9 +125,14 @@ try {
         return 0;
     }
     json result = json::object();
-    auto archive = game / "Data.wolf";
-    if (fs::is_regular_file(archive))
-        result["archive"] = {{"bytes", fs::file_size(archive)}, {"status", "unparsed"}};
+    if (fs::is_regular_file(archive_path)) {
+        try {
+            result["archive"] = wolf::inspect_archive(archive_path);
+        } catch (const std::exception&) {
+            // Keep the lightweight directory probe useful for unknown archive variants.
+            result["archive"] = {{"bytes", fs::file_size(archive_path)}, {"status", "unparsed"}};
+        }
+    }
     int status = 0;
     if (fs::is_regular_file(data / "BasicData/Game.dat") && fs::is_directory(data / "MapData")) {
         auto& maps = result["maps"] = json::object();

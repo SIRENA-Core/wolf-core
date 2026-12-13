@@ -17,6 +17,7 @@ from wolf_title import destination, plain_text, read_title
 
 PROBE = os.environ.get("WOLF_PROBE")
 SAMPLE = os.environ.get("WOLF_SAMPLE")
+ARCHIVE = os.environ.get("WOLF_ARCHIVE")
 
 
 def pack(raw, prefix=PREFIX):
@@ -113,6 +114,16 @@ class NativeTest(unittest.TestCase):
         self.assertEqual(report["common_events"], 225)
         self.assertEqual(report["common_commands"], 26865)
         self.assertEqual(sum(report["opcodes"].values()), report["common_commands"])
+
+    @unittest.skipUnless(ARCHIVE, "设置 WOLF_ARCHIVE 后验证 Data.wolf")
+    def test_wolf_archive(self):
+        report = self.probe(Path(ARCHIVE), "--archive")
+        self.assertEqual(report["status"], "ok")
+        self.assertEqual(report["archive_version"], 3)
+        self.assertEqual(report["mode"], "WOLF RPG 2.10")
+        self.assertGreater(report["files"], 0)
+        self.assertEqual(report["read_probe"]["path"], "BasicData/Game.dat")
+        self.assertTrue(report["read_probe"]["matches_header"])
 
     @unittest.skipUnless(SAMPLE, "设置 WOLF_SAMPLE 后验证运行时控制流")
     def test_script_execution(self):

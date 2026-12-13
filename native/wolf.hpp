@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace wolf {
@@ -12,6 +13,43 @@ namespace fs = std::filesystem;
 using std::uint32_t;
 using std::uint8_t;
 using Args = std::vector<std::int32_t>;
+
+struct WolfArchiveEntry {
+    std::string path;
+    std::uint32_t size = 0;
+    std::uint32_t stored_size = 0;
+    bool directory = false;
+};
+
+class WolfArchive {
+public:
+    struct FilePayload {
+        std::uint32_t data_address = 0;
+        std::uint32_t data_size = 0;
+        std::uint32_t stored_size = 0;
+        bool compressed = false;
+    };
+
+    static WolfArchive open(const fs::path& path);
+
+    int archive_version() const { return version; }
+    const std::string& mode() const { return archive_mode; }
+    const std::vector<WolfArchiveEntry>& entries() const { return archive_entries; }
+
+    // Read a decoded file by its slash-separated archive path.
+    std::vector<std::uint8_t> read(std::string_view path) const;
+
+private:
+    std::vector<std::uint8_t> bytes;
+    std::array<std::uint8_t, 12> key{};
+    std::vector<WolfArchiveEntry> archive_entries;
+    std::vector<std::size_t> file_entries;
+    std::vector<std::optional<FilePayload>> payloads;
+    std::string archive_mode;
+    std::uint32_t data_start = 0;
+    std::uint32_t name_table_start = 0;
+    int version = 0;
+};
 
 struct Step {
     uint8_t code;
