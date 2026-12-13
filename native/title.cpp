@@ -33,6 +33,8 @@ std::string trim(std::string s) {
 
 } // namespace
 
+std::string plain_text(const std::string& text);
+
 std::vector<Choice> read_choices(const std::vector<Command>& commands, size_t& index) {
     const auto& menu = commands[index];
     auto count = menu.texts.size();
@@ -63,7 +65,7 @@ std::vector<Choice> read_choices(const std::vector<Command>& commands, size_t& i
         if (id >= count || seen[id]) break;
         seen[id] = true;
         branch = &result[id];
-        branch->label = trim(menu.texts[id]);
+        branch->label = plain_text(trim(menu.texts[id]));
     }
     throw std::runtime_error("Invalid or incomplete choice branches");
 }
@@ -82,8 +84,10 @@ Destination transfer(const fs::path& data, const Args& args) {
 
 std::string plain_text(const std::string& text) {
     static const std::regex ruby(R"(\\r\[([^,\]]+),[^\]]*\])");
-    static const std::regex style(R"(\\[cf]\[\d+\])");
-    return std::regex_replace(std::regex_replace(text, ruby, "$1"), style, "");
+    static const std::regex style(R"(\\[cf]\[(?:\\self\[\d+\]|\d+)\])");
+    static const std::regex self(R"(\\self\[\d+\])");
+    auto result = std::regex_replace(std::regex_replace(text, ruby, "$1"), style, "");
+    return std::regex_replace(result, self, "");
 }
 
 Title read_title(const fs::path& data) {
