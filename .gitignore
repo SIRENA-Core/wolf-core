@@ -1,0 +1,30 @@
+# Development
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.idea/
+.vscode/
+.gradle/
+.kotlin/
+.cxx/
+build/
+target/
+local.properties
+*.jks
+*.keystore
+
+# Local games, generated data and saves
+/samples/
+/games/
+/out/
+Data/
+Save/
+*.wolf
+*.mps
+*.sav
+*.exe
+*.dll
+*.zip
+*.7z
+*.apk

@@ -1,0 +1,6 @@
+[project]
+name = "wolf-core-tools"
+version = "0.1.0"
+description = "Read-only WOLF RPG inspection tools"
+requires-python = ">=3.11"
+dependencies = ["lz4>=4.4,<5"]
