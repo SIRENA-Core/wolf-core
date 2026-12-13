@@ -126,8 +126,16 @@ Title read_title(const fs::path& data) {
                         if (c.opcode == 150 && !c.args.empty() && c.args.front() == 0 && !c.texts.empty())
                             image = c.texts.front();
                         if (c.indent) continue;
-                        if (c.opcode == 102 && !image.empty())
-                            return {asset(data, image, ".png"), read_choices(page.commands, i)};
+                        if (c.opcode == 102 && !image.empty()) {
+                            auto title_image = asset(data, image, ".png");
+                            // WOLF title scenes commonly fade from the dark base layer
+                            // (タイトル1) to the coloured layer (タイトル3). The
+                            // original game starts on the dark layer, so prefer it
+                            // when the conventional asset is present.
+                            const auto dark = data / "SystemFile" / "タイトル1.png";
+                            if (fs::is_regular_file(dark)) title_image = fs::canonical(dark);
+                            return {title_image, read_choices(page.commands, i)};
+                        }
                     }
                 }
             }
