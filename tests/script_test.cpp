@@ -1,5 +1,6 @@
 #include "world.hpp"
 #include "map_scene.hpp"
+#include "desktop_data.hpp"
 #include <iostream>
 #include <fstream>
 #include <random>
@@ -1520,6 +1521,83 @@ role)"}}
         }
     }
 }
+int run_save_cli(const std::string& mode, const fs::path& game, const fs::path& save_dir) {
+    const fs::path data = game / "Data";
+    if (mode == "--save-slot1") {
+        fs::create_directories(save_dir);
+        auto t = read_title(data, save_dir);
+        auto w = World::choose_title(t, 0);
+        int f = 0;
+        for (int i = 0; i < 60 && w.talking(); ++i) {
+            f += 30; w.advance_title(f);
+            if (!w.message.empty()) w.interact();
+        }
+        require(!w.unsupported && w.on_map() && !w.talking());
+        require(w.step(Facing::left));
+        f += 30; w.advance_title(f);
+        w.feed_key(11);
+        f += 30; w.advance_title(f);
+        for (int k = 0; k < 5; ++k) { w.press(2); f += 15; w.advance_title(f); }
+        for (int k = 0; k < 4; ++k) { w.press(10); f += 30; w.advance_title(f); }
+        require(!w.unsupported && w.games_saved >= 1);
+        std::cout << "SAVED map=" << w.place.map_id << " x=" << w.player.x
+                  << " y=" << w.player.y << " gold=" << w.money() << '\n';
+        return 0;
+    }
+    if (mode == "--load-slot1") {
+        auto t = read_title(data, save_dir);
+        auto w = World::choose_title(t, 1);
+        int f = 0;
+        for (int k = 0; k < 10 && w.games_loaded == 0; ++k) {
+            if (w.awaiting_key()) w.press(10);
+            f += 60; w.advance_title(f);
+        }
+        require(!w.unsupported && w.games_loaded == 1);
+        std::cout << "LOADED map=" << w.place.map_id << " x=" << w.player.x
+                  << " y=" << w.player.y << " gold=" << w.money() << '\n';
+        return 0;
+    }
+    if (mode == "--lieat-save") {
+        DesktopData assets(game);
+        fs::create_directories(save_dir);
+        auto t = read_title(assets.path(), save_dir);
+        auto w = World::choose_title(t, 0);
+        int f = 0;
+        for (int i = 0; i < 400 && (!w.on_map() || w.place.map_id != 5 || w.talking()); ++i) {
+            f += 30; w.advance_title(f);
+            if (!w.message.empty()) w.interact();
+            else if (w.awaiting_key()) w.press(10);
+        }
+        require(!w.unsupported && w.on_map() && w.place.map_id == 5 && !w.talking());
+        require(w.step(Facing::left));
+        f += 30; w.advance_title(f);
+        w.feed_key(11);
+        f += 60; w.advance_title(f);
+        require(!w.unsupported && w.awaiting_key());
+        for (int k = 0; k < 2; ++k) { w.press(2); f += 24; w.advance_title(f); }
+        for (int k = 0; k < 3; ++k) { w.press(10); f += 24; w.advance_title(f); }
+        f += 60; w.advance_title(f);
+        require(!w.unsupported && w.games_saved >= 1);
+        std::cout << "SAVED map=" << w.place.map_id << " x=" << w.player.x
+                  << " y=" << w.player.y << " gold=" << w.money() << '\n';
+        return 0;
+    }
+    if (mode == "--lieat-load") {
+        DesktopData assets(game);
+        auto t = read_title(assets.path(), save_dir);
+        auto w = World::choose_title(t, 1);
+        int f = 0;
+        for (int k = 0; k < 12 && w.games_loaded == 0; ++k) {
+            if (w.awaiting_key()) w.press(10);
+            f += 60; w.advance_title(f);
+        }
+        require(!w.unsupported && w.games_loaded == 1);
+        std::cout << "LOADED map=" << w.place.map_id << " x=" << w.player.x
+                  << " y=" << w.player.y << " gold=" << w.money() << '\n';
+        return 0;
+    }
+    return 2;
+}
 } // namespace
 
 #ifdef _WIN32
@@ -1528,6 +1606,14 @@ int wmain(int argc, wchar_t** argv)
 int main(int argc, char** argv)
 #endif
 {
+    if (argc == 4) {
+        try {
+            return run_save_cli(utf8(argv[1]), argv[2], argv[3]);
+        } catch (const std::exception& ex) {
+            std::cerr << ex.what() << '\n';
+            return 1;
+        }
+    }
     if (argc != 2) return 2;
     try {
         test(argv[1]);
