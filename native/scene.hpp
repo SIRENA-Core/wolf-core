@@ -19,6 +19,7 @@ class Scene : public MapScene {
 public:
     bool overview = false;
     Scene(SDL_Renderer* r, fs::path data, Destination start);
+    Scene(SDL_Renderer* r, World&& session) : MapScene(std::move(session)), renderer(r) {}
     void draw(SDL_FRect viewport, uint64_t now);
     Point screen_cell(float x, float y) const;
 };

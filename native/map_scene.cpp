@@ -3,13 +3,11 @@
 #include <stdexcept>
 
 namespace wolf {
-namespace {
-constexpr int size = 16;
-}
 
-void MapScene::chip(uint32_t tile, int x, int y, uint64_t time) {
+void MapScene::chip(uint32_t tile, int x, int y, uint64_t time, uint8_t opacity) {
+    const int size = world.config.tile_size;
     if (tile < 100000) {
-        blit(world.set.base, int(tile % 8) * size, int(tile / 8) * size, x, y, size, size);
+        blit(world.set.base, int(tile % 8) * size, int(tile / 8) * size, x, y, size, size, opacity);
         return;
     }
     auto index = tile / 100000 - 1;
@@ -20,31 +18,58 @@ void MapScene::chip(uint32_t tile, int x, int y, uint64_t time) {
     int frame = int((time / 240) % (sheet.x / size));
     constexpr int divisors[] = {1000, 100, 10, 1};
     for (int i = 0; i < 4; ++i) {
-        int ox = i % 2 * 8, oy = i / 2 * 8;
+        const int half = size/2;
+        int ox = i % 2 * half, oy = i / 2 * half;
         int mode = int(tile / divisors[i] % 10);
-        blit(file, frame * size + ox, mode * size + oy, x + ox, y + oy, 8, 8);
+        blit(file, frame * size + ox, mode * size + oy, x + ox, y + oy, half, half, opacity);
     }
 }
 
 void MapScene::actor(const std::string& file, int direction, int pattern, int x, int y, uint8_t opacity,
-                  const Event* event) {
+                     std::optional<int64_t> id, bool airborne) {
+    if (file.empty() || !opacity) return;
+    const int size = world.config.tile_size;
     const auto sheet = dimensions(file);
-    if (sheet.x % 6 || sheet.y % 4) throw std::runtime_error("Expected a 6 by 4 character sheet");
-    int w = sheet.x / 6, h = sheet.y / 4;
-    // Numpad directions. Cardinal and diagonal poses occupy separate sets of three columns.
+    const int patterns = world.config.patterns;
+    const int cols = patterns * (world.config.directions / 4);
+    // WOLF uses a fixed cell stride. Any spare pixels remain on the right
+    // and bottom edges, rather than being distributed among the frames.
+    if (size <= 0 || cols <= 0 || sheet.x < cols || sheet.y < 4)
+        throw std::runtime_error("Invalid character sheet dimensions");
+    const int w = sheet.x / cols, h = sheet.y / 4;
     constexpr int rows[] = {0, 0, 0, 1, 1, 0, 2, 2, 3, 3};
     if (direction < 1 || direction > 9) direction = 2;
-    int col = (direction % 2) * 3 + std::clamp(pattern, 0, 2);
+    const int block = world.config.directions == 8 ? direction % 2 : 0;
+    int col = block * patterns + std::clamp(pattern, 0, patterns-1);
     const auto& fx = world.effects;
-    auto shift = event ? fx.offset(event->id) : Point{};
-    blit(file, col * w, rows[direction] * h, x + (size - w) / 2 + shift.x, y + size - h + shift.y,
-         w, h, opacity, event && event->id == fx.flashing ? 1 - fx.flash.progress(fx.now) : 0);
+    auto shift = id ? fx.offset(*id) : Point{};
+    const auto flash = id && *id == fx.flashing ? 1 - fx.flash.progress(fx.now) : 0;
+    // Sample at the centre of the moving cell, before any screen vibration.
+    // A bush affects the bottom half-tile regardless of sprite sheet height.
+    const auto& map = world.place.map;
+    const auto tx = uint32_t(x + camera.x + size/2) / size;
+    const auto ty = uint32_t(y + camera.y + size/2) / size;
+    int feet = 0;
+    if (!airborne && tx < map.width && ty < map.height) {
+        for (uint32_t l = 0; l < map.layers; ++l) {
+            if (world.set.properties(map.tile(tx,ty,l)) & 0x40) {
+                feet = std::min(h,size/2);
+                break;
+            }
+        }
+    }
+    const int left = x + size/2 - w/2 + shift.x, top = y + size - h + shift.y;
+    const int body = h - feet, v = rows[direction] * h;
+    if (body) blit(file, col*w, v, left, top, w, body, opacity, flash);
+    if (feet) blit(file, col*w, v+body, left, top+body, w, feet, uint8_t((opacity+1)/2), flash);
 }
 
 void MapScene::step(Facing dir, uint64_t now) {
     if (moving) return;
     previous = world.player;
+    const auto map = world.place.map_id;
     moving = world.step(dir);
+    if (world.place.map_id != map) trail.clear();
     if (moving) {
         trail.insert(trail.begin(), previous);
         if (trail.size() > world.followers.size() + 1) trail.pop_back();
@@ -65,7 +90,9 @@ void MapScene::update(uint64_t now) {
 
 void MapScene::draw_map(int view_w, int view_h, uint64_t now) {
     const auto& m = world.place.map;
-    int px = world.player.x * size, py = world.player.y * size;
+    const int size = world.config.tile_size;
+    const auto pixels = world.player_pixels();
+    int px = pixels.x, py = pixels.y;
     int pattern = 1;
     if (moving) {
         int phase = std::min(int(now - started), int(duration));
@@ -73,11 +100,7 @@ void MapScene::draw_map(int view_w, int view_h, uint64_t now) {
         py += (previous.y - world.player.y) * (size - phase * size / int(duration));
         if (phase >= 30 && phase < 130) pattern = stride;
     }
-    auto origin = [](int center, int pixels, int extent) {
-        if (pixels < extent) return (pixels - extent) / 2;
-        return std::clamp(center + size/2 - extent/2, 0, pixels - extent);
-    };
-    camera = {origin(px, int(m.width)*size, view_w), origin(py, int(m.height)*size, view_h)};
+    camera = world.camera_origin({px,py}, view_w, view_h);
     auto layers = [&](bool above) {
         for (int y = std::max(0, camera.y / size); y < int(m.height) && y*size < camera.y + view_h; ++y) {
             for (int x = std::max(0, camera.x / size); x < int(m.width) && x*size < camera.x + view_w; ++x) {
@@ -95,7 +118,7 @@ void MapScene::draw_map(int view_w, int view_h, uint64_t now) {
     // Move each follower along the previous party member's path. After a
     // transfer, reveal them one at a time as the leader leaves the entrance.
     for (size_t i = std::min(world.followers.size(), trail.size()); i > 0; --i) {
-        if (world.followers[i-1].empty()) continue;
+        if (world.party_hidden || world.followers[i-1].empty()) continue;
         const Point end = trail[i-1];
         const Point start = i < trail.size() ? trail[i] : end;
         const auto toward = i > 1 ? trail[i-2] : world.player;
@@ -107,26 +130,34 @@ void MapScene::draw_map(int view_w, int view_h, uint64_t now) {
               end.x*size + (start.x-end.x)*remain - camera.x,
               end.y*size + (start.y-end.y)*remain - camera.y, 255);
     }
-    bool player_drawn = false;
+    bool player_drawn = world.above_tiles;
     auto draw_player = [&] {
-        actor(world.hero, int(world.facing), pattern, px - camera.x, py - camera.y, 255);
+        const int height = world.jump_height();
+        actor(world.hero, int(world.facing), world.player_pattern(pattern), px - camera.x,
+              py - camera.y - height, uint8_t(world.player_opacity()),Effects::player,height > 0);
         player_drawn = true;
     };
-    for (uint32_t y = 0; y < m.height; ++y) {
-        if (!player_drawn && int(y)*size > py) draw_player();
-        for (const auto& event : m.events) {
-            if (event.y != y || event.x >= m.width) continue;
-            auto active = world.active_page(event);
-            if (!active) continue;
-            const auto& page = *active;
-            int sx = int(event.x) * size - camera.x, sy = int(y) * size - camera.y;
-            if (!page.graphic.empty())
-                actor(page.graphic, page.direction, page.pattern, sx, sy, page.opacity, &event);
-            else if (page.chip >= 0) chip(page.chip, sx, sy, now);
+    auto draw_events = [&](bool above) {
+        for (uint32_t y = 0; y < m.height; ++y) {
+            if (!above && !player_drawn && int(y)*size > py) draw_player();
+            for (const auto& event : m.events) {
+                if (event.y != y || event.x >= m.width) continue;
+                const auto visible = world.visible_event(event);
+                if (!visible) continue;
+                const auto& pose = *visible;
+                if (pose.above != above) continue;
+                const int sx = pose.pixels.x - camera.x, sy = pose.pixels.y - camera.y;
+                if (!pose.graphic.empty())
+                    actor(pose.graphic,pose.direction,pose.pattern,sx,sy,uint8_t(pose.opacity),event.id,pose.airborne);
+                else if (pose.chip >= 0 && pose.opacity) chip(pose.chip,sx,sy,now,uint8_t(pose.opacity));
+            }
         }
-    }
+    };
+    draw_events(false);
     if (!player_drawn) draw_player();
     layers(true);
+    draw_events(true);
+    if (world.above_tiles) draw_player();
 }
 
 } // namespace wolf

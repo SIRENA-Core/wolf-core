@@ -1,6 +1,9 @@
 #include "world.hpp"
 
 #include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <fstream>
 #include <limits>
 #include <stdexcept>
 
@@ -19,6 +22,15 @@ bool compare(int a, int b, int mode) {
     }
 }
 
+bool assign_text(std::string& dest, const std::string& source, int op) {
+    constexpr size_t limit = 65536;
+    if (source.size() > limit) return false;
+    if (op == 0) dest = source;
+    else if (op == 1 && dest.size() <= limit - source.size()) dest += source;
+    else return false;
+    return true;
+}
+
 bool assign(int& dest, int operand, int op) {
     using Wide = std::int64_t;
     Wide a = dest, b = operand;
@@ -27,19 +39,80 @@ bool assign(int& dest, int operand, int op) {
     case 1: a += b; break;
     case 2: a -= b; break;
     case 3: a *= b; break;
-    case 4: if (!b) return false; a /= b; break;
-    case 5: if (!b) return false; a %= b; break;
+    case 4: a /= (b ? b : 1); break;
+    case 5: a %= (b ? b : 1); break;
     case 6: a = std::max(a, b); break;
     case 7: a = std::min(a, b); break;
+    case 8: a = b < 0 ? -b : b; break;
+    case 9: a = int(uint32_t(dest) & uint32_t(operand)); break;
     default: return false;
     }
     if (a < std::numeric_limits<int>::min() || a > std::numeric_limits<int>::max()) return false;
     dest = int(a);
     return true;
 }
+
+bool parse_native_integer(std::string_view text, int& out) {
+    size_t i = 0;
+    while (i < text.size() && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n' ||
+                               text[i] == '\r' || text[i] == '\v' || text[i] == '\f')) ++i;
+    bool neg = false;
+    if (i < text.size() && (text[i] == '-' || text[i] == '+')) neg = text[i++] == '-';
+    int64_t acc = 0;
+    while (i < text.size() && text[i] >= '0' && text[i] <= '9') {
+        acc = acc * 10 + (text[i++] - '0');
+        if (acc > int64_t(std::numeric_limits<int>::max()) + 1) return false;
+    }
+    const int64_t signed_val = neg ? -acc : acc;
+    if (signed_val < std::numeric_limits<int>::min() || signed_val > std::numeric_limits<int>::max())
+        return false;
+    out = int(signed_val);
+    return true;
+}
+
+std::string load_text_file(const fs::path& data, std::string raw_path) {
+    std::replace(raw_path.begin(), raw_path.end(), '\\', '/');
+    if (raw_path.empty() || raw_path.find(':') != std::string::npos ||
+        raw_path.find('\0') != std::string::npos)
+        throw std::invalid_argument("Invalid file path");
+    std::string_view view(raw_path);
+    if (view.starts_with("./")) view.remove_prefix(2);
+    if (view.size() >= 5 && (view[0] == 'D' || view[0] == 'd') &&
+        (view[1] == 'A' || view[1] == 'a') && (view[2] == 'T' || view[2] == 't') &&
+        (view[3] == 'A' || view[3] == 'a') && view[4] == '/')
+        view.remove_prefix(5);
+    const fs::path rel(std::u8string(view.begin(), view.end()));
+    if (rel.empty() || rel.has_root_path() ||
+        std::find(rel.begin(), rel.end(), "..") != rel.end())
+        throw std::invalid_argument("Path traversal rejected");
+    if (data.empty()) return "<NoFile>";
+    std::error_code ec;
+    const auto root = fs::weakly_canonical(data, ec);
+    if (ec) return "<NoFile>";
+    const auto full = fs::weakly_canonical(root / rel, ec);
+    if (ec) return "<NoFile>";
+    const auto inside = full.lexically_relative(root);
+    if (inside.empty() || *inside.begin() == "..")
+        throw std::invalid_argument("File outside Data root");
+    if (!fs::is_regular_file(full, ec) || ec) return "<NoFile>";
+    const auto bytes = fs::file_size(full, ec);
+    if (ec || bytes > 1024 * 1024) throw std::invalid_argument("Text file exceeds limit");
+    std::vector<uint8_t> raw(static_cast<size_t>(bytes));
+    std::ifstream in(full, std::ios::binary);
+    if (!in.read(reinterpret_cast<char*>(raw.data()), std::streamsize(raw.size())))
+        return "<NoFile>";
+    auto text = decode_text(raw);
+    std::erase(text, '\r');
+    return text;
+}
 } // namespace
 
 const Page* World::active_page(const Event& e) const {
+    return select_page(e,nullptr);
+}
+
+const Page* World::select_page(const Event& e, const std::array<int,10>* staged) const {
+    if (erased_events.contains(e.id)) return nullptr;
     for (auto it = e.pages.rbegin(); it != e.pages.rend(); ++it) {
         bool match = true;
         for (size_t i = 0; i < it->conditions.size() && match; ++i) {
@@ -47,23 +120,16 @@ const Page* World::active_page(const Event& e) const {
             if (!(mode & 1)) continue;
             const auto ref = it->variables[i];
             int number = 0;
-            if (ref >= 2000000 && ref < 3000000) {
+            if (ref >= 9000000 && ref < 9001000) {
+                if (sys.contains(ref - 9000000)) number = sys.at(ref - 9000000);
+            } else if (ref >= 2000000 && ref < 3000000) {
                 if (globals.contains(ref)) number = globals.at(ref);
-            } else if ((ref >= 1000000 && ref < 1100000) || (ref >= 1100000 && ref < 1100010)) {
-                auto owner = ref >= 1100000 ? e.id : uint32_t(ref - 1000000) / 10;
-                // Some 3.739 sample pages test 1000000 after writing local 1100000.
-                // The sample uses this on a disappearing page and on a subsequent page.
-                if (ref == 1000000) {
-                    auto writes_self = [](const Page& page) {
-                        return std::any_of(page.commands.begin(), page.commands.end(), [](const Command& cmd) {
-                            return cmd.opcode == 121 && !cmd.args.empty() && cmd.args[0] == 1100000;
-                        });
-                    };
-                    if (writes_self(*it) || (&*it != &e.pages.front() && writes_self(*std::prev(it.base(), 2))))
-                        owner = e.id;
-                }
-                auto found = locals.find({place.name, owner});
-                if (found != locals.end()) number = found->second[ref % 10];
+            } else if (ref >= 1000000 && ref < 1200000) {
+                // Page conditions bind the left local operand to the page owner.
+                // Commands still support explicitly numbered event addresses.
+                if (staged) number = staged->at(ref % 10);
+                else if (auto found = locals.find({place.name,e.id}); found != locals.end())
+                    number = found->second[ref % 10];
             } else {
                 match = false;
                 continue;
@@ -76,61 +142,145 @@ const Page* World::active_page(const Event& e) const {
 }
 
 int* World::variable(int address) {
+    // WOLF encodes database references as a two-digit family, a two-digit
+    // table, a four-digit row and a two-digit logical field.
+    if (address >= 1000000000) {
+        const int family = address / 100000000;
+        if (family != 10 && family != 11 && family != 13) return nullptr;
+        auto& tables = family == 10 ? db.user : family == 11 ? db.state : db.system;
+        const auto table = size_t(address / 1000000 % 100);
+        const auto row = size_t(address / 100 % 10000);
+        const auto field = size_t(address % 100);
+        return table < tables.size() ? tables[table].numeric_cell(row,field) : nullptr;
+    }
+    if (address >= 9000000 && address < 9001000) return &sys[address - 9000000];
     if (address >= 1100000 && address < 1100010)
         return &locals[{place.name, event_id}][address - 1100000];
     if (address >= 1000000 && address < 1100000)
         return &locals[{place.name, uint32_t(address - 1000000) / 10}][address % 10];
     if (address >= 2000000 && address < 3000000) return &globals[address];
+    if (address >= 15000000 && address < 16000000) {
+        const uint32_t cid = uint32_t((address - 15000000) / 100);
+        const int slot = (address - 15000000) % 100;
+        if (slot >= 5 && slot <= 9) return nullptr;
+        return &common_values[cid][slot];
+    }
     if (address >= 1600000 && address < 1600100) {
         if (address >= 1600005 && address <= 1600009) return nullptr;
         for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
-            if (it->call) return &it->call->values[address - 1600000];
+            if (it->call) return &common_values[it->call->id][address - 1600000];
         }
     }
     return nullptr;
 }
 
 std::string* World::string_variable(int address) {
+    if (address >= 9900000 && address < 9901000) return &system_strings[address - 9900000];
     if (address >= 3000000 && address < 3100000) return &strings[address - 3000000];
+    if (address >= 15000000 && address < 16000000) {
+        const uint32_t cid = uint32_t((address - 15000000) / 100);
+        const int slot = (address - 15000000) % 100;
+        if (slot < 5 || slot > 9) return nullptr;
+        return &common_strings[cid][slot - 5];
+    }
     if (address >= 1600005 && address <= 1600009) {
         for (auto it = frames.rbegin(); it != frames.rend(); ++it)
-            if (it->call) return &it->call->texts[address - 1600005];
+            if (it->call) return &common_strings[it->call->id][address - 1600005];
     }
     return nullptr;
 }
 
 int World::value(int raw) {
     if (raw < 1000000) return raw;
+    if (raw == 9000012) return !message.empty();
+    if (raw == 9000013) return (in_parallel ? foreground_busy : talking()) ? 1 : 0;
+    if (raw == 9000035) return player_moving();
+    if (raw >= 9100000 && raw < 9190010) {
+        const int who = raw < 9180000 ? (raw-9100000)/10 :
+                        raw < 9180010 ? -2 : raw >= 9190000 ? -1 : -3;
+        const int field = raw % 10;
+        if (who != -3 && (field <= 3 || field == 6))
+            return character_value(who, field == 6 ? 5 : field);
+    }
     if (auto* v = variable(raw)) return *v;
+    if (raw >= 1100000000 && raw < 1200000000) {
+        const auto table = size_t(raw / 1000000 % 100);
+        const auto field = size_t(raw % 100);
+        if (table < db.state.size()) {
+            const auto& t = db.state[table];
+            if (field < t.fields.size() && t.fields[field] >= 1000 && t.fields[field] < 2000 &&
+                t.defaults.size() == t.fields.size())
+                return t.defaults[field];
+        }
+    }
+    if (auto* s = string_variable(raw)) {
+        int parsed = 0;
+        if (parse_native_integer(*s, parsed)) return parsed;
+    }
     throw std::invalid_argument("Unsupported variable address");
 }
 
 bool World::execute(const Command& cmd) {
     try {
         switch (cmd.opcode) {
-        case 103: return true;
+        case 99: case 103: case 106: case 107: return true; // editor checkpoint, comment, or debug text
+        case 105:
+            if (!cmd.args.empty() || !cmd.texts.empty() || cmd.route) return false;
+            // Only parallel events can interrupt a displayed message. Their
+            // own stack is active here, so leave resumption to the frame loop.
+            if (in_parallel && !message.empty()) {
+                message.clear();
+                message_centered = false;
+            }
+            return true;
         case 111: case 112: return condition(cmd);
         case 121: return calculate(cmd);
-        case 122: {
-            if (cmd.args.size() < 2 || cmd.args[1] != 0 || cmd.texts.empty()) return false;
-            auto* dest = string_variable(cmd.args[0]);
-            if (!dest) return false;
-            *dest = expand(cmd.texts.front());
+        case 122: return set_string(cmd);
+        case 123: return read_key(cmd);
+        case 126: return control_keys(cmd);
+        case 124: return variable_plus(cmd);
+        case 140: return sound(cmd, db.system);
+        case 150: return title_scene || continuous() ? title_picture(cmd) : picture(cmd);
+        case 151: return effect(cmd);
+        case 160:
+            // An instant transition uses no mask and completes immediately,
+            // even when the editor retained a duration and wait flag.
+            if (cmd.args.size() != 2 || cmd.args[0] != -1 || (cmd.args[1] & ~0x1ffff))
+                return false;
+            transition = {cmd.args[0],cmd.args[1]};
+            return true;
+        case 161: {
+            // Only a fully darkened title can be captured without saving a
+            // framebuffer. Other scenes still need a real transition surface.
+            const auto flash = effects.screen_flash();
+            if (!title_scene || !cmd.args.empty() || transition.kind != -1 ||
+                effects.screen_tone() != std::array<int,3>{} ||
+                (flash[3] && (flash[0] || flash[1] || flash[2])))
+                return false;
+            holding_black = true;
             return true;
         }
-        case 140: return sound(cmd);
-        case 150: return picture(cmd);
+        case 162:
+            if (!cmd.args.empty() || !holding_black || transition.kind != -1) return false;
+            holding_black = false;
+            return true;
         case 170: case 179: return loop(cmd);
-        case 171:
+        case 171: case 176:
             if (!cmd.args.empty()) return false;
             for (size_t i = frames.size(); i > 0; --i) {
                 if (frames[i-1].call) break;
                 if (frames[i-1].repeats) {
-                    frames.resize(i-1);
+                    if (cmd.opcode == 171) frames.resize(i-1);
+                    else {
+                        // Let normal loop completion count this iteration.
+                        frames.resize(i);
+                        frames.back().pc = frames.back().program.size();
+                    }
                     return true;
                 }
             }
             return false;
+        case 173: return erase_event(cmd);
         case 172:
             if (!cmd.args.empty()) return false;
             while (!frames.empty() && !frames.back().call) frames.pop_back();
@@ -142,9 +292,23 @@ bool World::execute(const Command& cmd) {
             if (duration > 0) wake = clock + uint64_t(duration) * 1000;
             return true;
         }
+        case 201: return start_route(cmd);
+        case 202:
+            if (!cmd.args.empty()) return false;
+            if (auto until = routes_end(); until > clock) wake = until;
+            return true;
+        case 230: case 231:
+            if (!cmd.args.empty()) return false;
+            movement_allowed = cmd.opcode == 230;
+            return true;
+        case 281: return scroll_camera(cmd);
         case 210: case 300: return call_common(cmd);
+        case 211: return reserve_event(cmd);
+        case 221: case 222: return save_variable(cmd);
         case 212: return true;
         case 213: return jump(cmd);
+        case 240: return change_tile_flags(cmd);
+        case 242: return overwrite_tiles(cmd);
         case 250: return database(cmd);
         case 270: return formation(cmd);
         case 280: case 290: return effect(cmd);
@@ -155,8 +319,827 @@ bool World::execute(const Command& cmd) {
     }
 }
 
+namespace {
+bool accepts_key(int flags, int key) {
+    if (key >= 10 && key <= 12) return (flags & (0x10 << (key - 10))) != 0;
+    if (key < 1 || key > 9 || key == 5) return false;
+    switch (flags & 15) {
+    case 1: return key % 2 == 0;
+    case 2: return true;
+    case 3: return key == 8;
+    case 4: return key == 2;
+    case 5: return key == 4;
+    case 6: return key == 6;
+    case 7: return key == 8 || key == 2;
+    case 8: return key == 4 || key == 6;
+    default: return false;
+    }
+}
+} // namespace
+
+bool World::set_string(const Command& cmd) {
+    const auto& a = cmd.args;
+    if (a.size() < 2) return false;
+    const uint32_t bits = uint32_t(a[1]);
+    if (bits & ~0x0f1fu) return false;
+    const int dest_addr = (bits & 0x10) ? value(a[0]) : a[0];
+    auto* dest = string_variable(dest_addr);
+    if (!dest) return false;
+    const int rhs_kind = int(bits & 0x0f);
+    const int op = int((bits >> 8) & 0x0f);
+    std::string src_val;
+    std::string* src_var = nullptr;
+    if (rhs_kind == 0) {
+        if (cmd.texts.empty()) return false;
+        // A stored string can be a formatted picture template. Its consumer
+        // decides which presentation controls apply.
+        src_val = expand_variables(cmd.texts.front());
+    } else if (rhs_kind == 1 || rhs_kind == 2) {
+        if (a.size() < 3) return false;
+        const int src_addr = rhs_kind == 2 ? value(a[2]) : a[2];
+        src_var = string_variable(src_addr);
+        if (!src_var) return false;
+        src_val = *src_var;
+    } else return false;
+
+    constexpr size_t limit = 65536;
+    switch (op) {
+    case 0:
+    case 1:
+        return assign_text(*dest, src_val, op);
+    case 2:
+    case 3: {
+        if (op == 3 && !src_var) return false;
+        const auto nl = src_val.find('\n');
+        std::string line = nl == std::string::npos ? src_val : src_val.substr(0, nl);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        std::string tail = nl == std::string::npos ? std::string{} : src_val.substr(nl + 1);
+        if (op == 3) *src_var = std::move(tail);
+        *dest = std::move(line);
+        return true;
+    }
+    case 4: {
+        if (!src_var) return false;
+        size_t width = 0;
+        if (!src_val.empty()) {
+            const uint8_t lead = uint8_t(src_val[0]);
+            width = (lead < 0x80) ? 1 : (lead < 0xe0) ? 2 : (lead < 0xf0) ? 3 : 4;
+            width = std::min(width, src_val.size());
+        }
+        std::string ch = src_val.substr(0, width);
+        std::string tail = src_val.substr(width);
+        *src_var = std::move(tail);
+        *dest = std::move(ch);
+        return true;
+    }
+    case 5: {
+        auto content = load_text_file(data, src_val);
+        if (content.size() > 1024 * 1024) return false;
+        *dest = std::move(content);
+        return true;
+    }
+    case 8: {
+        if (src_val.empty()) return false;
+        while (true) {
+            const auto at = dest->find(src_val);
+            if (at == std::string::npos) break;
+            dest->erase(at, src_val.size());
+        }
+        return true;
+    }
+    case 9: {
+        if (rhs_kind != 0 || cmd.texts.size() < 2 || src_val.empty()) return false;
+        const auto replacement = expand(cmd.texts[1]);
+        std::string out;
+        size_t pos = 0;
+        while (true) {
+            const auto at = dest->find(src_val, pos);
+            if (at == std::string::npos) {
+                if (out.size() + (dest->size() - pos) > limit) return false;
+                out.append(*dest, pos, dest->size() - pos);
+                break;
+            }
+            if (out.size() + (at - pos) + replacement.size() > limit) return false;
+            out.append(*dest, pos, at - pos);
+            out.append(replacement);
+            pos = at + src_val.size();
+        }
+        *dest = std::move(out);
+        return true;
+    }
+    case 10:
+    case 11: {
+        if (src_val.empty()) return false;
+        const auto at = dest->find(src_val);
+        if (at == std::string::npos) {
+            *dest = "<<NotFound>>";
+            return true;
+        }
+        *dest = op == 10 ? dest->substr(0, at) : dest->substr(at + src_val.size());
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
+int World::etc_value(int property) const {
+    switch (property) {
+    case 0:
+        if (place.map_id < 0) throw std::invalid_argument("No active map");
+        return place.map_id;
+    case 1: return bgm_track.active ? bgm_track.id : -1;
+    case 2: return bgs_track.active ? bgs_track.id : -1;
+    case 3:
+        if (!bgm_track.active || clock < bgm_track.start) return 0;
+        return int(std::min<uint64_t>((clock - bgm_track.start) * uint64_t(bgm_track.pitch) / 6000, 36000000));
+    case 4:
+        if (!bgs_track.active || clock < bgs_track.start) return 0;
+        return int(std::min<uint64_t>((clock - bgs_track.start) * uint64_t(bgs_track.pitch) / 6000, 36000000));
+    case 5: return bgm_track.active ? bgm_track.duration_ms : 0;
+    case 6: return bgs_track.active ? bgs_track.duration_ms : 0;
+    case 14: return int(event_id);
+    case 15: return int(place.map.width);
+    case 16: return int(place.map.height);
+    case 17:
+        for (auto it = frames.rbegin(); it != frames.rend(); ++it)
+            if (it->call) return int(it->call->id);
+        return -1;
+    default:
+        throw std::invalid_argument("Unsupported etc info property");
+    }
+}
+
+int World::picture_value(int id, int property) const {
+    auto it = std::find_if(startup_pictures.begin(), startup_pictures.end(),
+                           [id](const auto& p) { return p.id == id; });
+    if (property == 9) return it != startup_pictures.end() ? 1 : 0;
+    if (it == startup_pictures.end()) {
+        if (property >= 0 && property <= 12 && property != 8 && property != 10) return 0;
+        throw std::invalid_argument("Unsupported picture info property");
+    }
+    switch (property) {
+    case 0: return it->x;
+    case 1: return it->y;
+    case 2: return it->image_width;
+    case 3: return it->image_height;
+    case 4: return it->pattern;
+    case 5: return it->alpha(title_frame());
+    case 6: return it->angle;
+    case 7: return it->scale;
+    case 11: return it->scale;
+    case 12: return it->scale_y;
+    default: throw std::invalid_argument("Unsupported picture info property");
+    }
+}
+
+bool World::variable_plus(const Command& cmd) {
+    const auto& a = cmd.args;
+    if (a.size() < 3) return false;
+    const uint32_t bits = uint32_t(a[1]);
+    if (bits & ~0xff11u) return false;
+    const int dest_addr = (bits & 0x10) ? value(a[0]) : a[0];
+    auto* dest = variable(dest_addr);
+    if (!dest) return false;
+    const int op = int((bits >> 8) & 15);
+    const int info_type = int((bits >> 12) & 15);
+    if (op > 8) return false;
+    int result = 0;
+    if (info_type == 1) {
+        if (a.size() != 4) return false;
+        result = character_value(value(a[2]), a[3]);
+    } else if (info_type == 3) {
+        if (a.size() != 3) return false;
+        result = etc_value(a[2]);
+    } else if (info_type == 4) {
+        if (a.size() != 4) return false;
+        result = picture_value(value(a[2]), a[3]);
+    } else return false;
+    int next = *dest;
+    if (!assign(next, result, op)) return false;
+    *dest = (bits & 1) ? std::clamp(next, -999999, 999999) : next;
+    return true;
+}
+
+bool World::control_keys(const Command& cmd) {
+    if (cmd.args.size() != 1 || !cmd.texts.empty()) return false;
+    const uint32_t bits = cmd.args[0];
+    if ((bits >> 8) > 2 || (bits & 8)) return false;
+    constexpr int keys[] = {10,11,12,0,2,4,6,8};
+    for (int i = 0; i < 8; ++i)
+        if (bits & (1u << i)) key_control[keys[i]] = uint8_t(bits >> 8);
+    return true;
+}
+
+bool World::read_key(const Command& cmd) {
+    const auto& a = cmd.args;
+    if (a.size() < 2 || a.size() > 3) return false;
+    auto* dest = variable(a[0]);
+    if (!dest) return false;
+    // Keyboard device poll (0x100): e.g. Left Ctrl check in Save/Load menu (flags 0x1100, key 129).
+    if ((a[1] & 0xf00) == 0x100) {
+        if ((a[1] & ~0xf1181) || ((a[1] >> 16) & 15) > 3 || (a[1] & 0x80)) return false;
+        if ((a[1] & 0x1000) ? a.size() != 3 : a.size() != 2) return false;
+        if (a.size() == 3) (void)value(a[2]);
+        *dest = 0;
+        return true;
+    }
+    if (a.size() != 2 || (a[1] & ~255) || (a[1] & 15) > 8) return false;
+    if (a[1] & 0x80) key_wait = KeyWait{a[0], a[1]};
+    else *dest = accepts_key(a[1], input_key) && key_control[input_key] < 2 ? input_key : 0;
+    return true;
+}
+
+void World::press(int key) {
+    if (!key_wait || !accepts_key(key_wait->mask, key) || key_control[key] == 2) return;
+    auto* dest = variable(key_wait->destination);
+    key_wait.reset();
+    if (!dest) { unsupported = 123; return; }
+    *dest = key;
+    input_key = key;
+    resume();
+    input_key = 0;
+}
+
+void World::feed_key(int key) {
+    if (key < 1 || key > 12 || key == 5) return;
+    queued_key = key;
+}
+
+bool World::reserve_event(const Command& cmd) {
+    const auto& a = cmd.args;
+    if (a.size() != 2 || a[1] != 0 || !cmd.texts.empty()) return false;
+    const int target = value(a[0]);
+    if (target >= 500000) {
+        if (db.common.empty()) return false;
+        uint32_t id = 0;
+        if (target >= 600000) {
+            int64_t current = -1;
+            for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
+                if (it->call) { current = int64_t(it->call->id); break; }
+            }
+            const int64_t resolved = std::clamp<int64_t>(
+                current + int64_t(target) - 600100, 0, int64_t(db.common.size()) - 1);
+            id = uint32_t(resolved);
+        } else {
+            id = uint32_t(target - 500000);
+        }
+        auto found = std::find_if(db.common.begin(), db.common.end(),
+                                  [id](const Common& c) { return c.id == id; });
+        if (found == db.common.end()) return false;
+        reserved_common = id;
+        return true;
+    }
+    if (target >= 0) {
+        const auto eid = uint32_t(target);
+        if (std::find(reserved_events.begin(), reserved_events.end(), eid) == reserved_events.end()) {
+            if (reserved_events.size() >= 64) return false;
+            reserved_events.push_back(eid);
+        }
+        return true;
+    }
+    return false;
+}
+
+World::Motion World::initial_motion(const Event& event, const Page* page) {
+    Motion state;
+    // A forced graphic can animate an inactive event without activating
+    // its commands. Give it a distinct state until a real page takes over.
+    state.page = page ? size_t(page-event.pages.data()) : event.pages.size();
+    if (!page) return state;
+    const auto& settings = page->route.settings;
+    state.speed = settings[1];
+    state.animation_speed = settings[0];
+    state.idle = (settings[4] & 1) != 0;
+    state.animate = (settings[4] & 2) != 0;
+    state.fixed = (settings[4] & 4) != 0;
+    state.through = (settings[4] & 8) != 0;
+    state.above = (settings[4] & 16) != 0;
+    state.direction = page->direction;
+    state.pattern = page->pattern;
+    state.opacity = page->opacity;
+    return state;
+}
+
+// Compile the entire route before mutating the actor. Unsupported or invalid
+// steps must not leave a partly changed graphic, direction or position.
+bool World::start_route(const Command& cmd) {
+    if (cmd.args.size() != 1 || !cmd.route) return false;
+    const auto flags = cmd.route->settings.back();
+    const auto& steps = cmd.route->steps;
+    if ((flags & ~6) || steps.size() > 4096) return false;
+    size_t first = 0;
+    std::array<int,10> staged{};
+    const int id = value(cmd.args[0]);
+    Event* event = nullptr;
+    Motion initial;
+    Motion* actor = &motion;
+    Point target = player_half();
+    if (id != -2) {
+        if (id < -1) return false;
+        const uint32_t target_id = id == -1 ? event_id : uint32_t(id);
+        auto& events = place.map.events;
+        auto found = std::find_if(events.begin(),events.end(),
+            [&](const auto& e) { return e.id == target_id; });
+        if (found == events.end() || erased_events.contains(target_id)) return false;
+        event = &*found;
+        // Leading substitutions belong to the route target. Select its page
+        // with the new values, committing only after the entire route validates.
+        if (!steps.empty() && steps.front().code == 28) {
+            auto old = locals.find({place.name,event->id});
+            if (old != locals.end()) staged = old->second;
+            for (; first < steps.size() && steps[first].code == 28; ++first) {
+                const auto& args = steps[first].args;
+                if (args.size() != 2 || args[0] < 1100000 || args[0] >= 1100010 ||
+                    args[1] >= 1000000) return false;
+                staged[args[0]-1100000] = args[1];
+            }
+        }
+        const auto* page = select_page(*event,first ? &staged : nullptr);
+        initial = initial_motion(*event,page);
+        auto it = event_motion.find(event->id);
+        if (it != event_motion.end()) initial.remainder = it->second.remainder;
+        actor = it != event_motion.end() && it->second.page == initial.page ? &it->second : &initial;
+        if (actor->speed > 6) return false;
+        target = {2*int(event->x)+actor->remainder.x,2*int(event->y)+actor->remainder.y};
+    }
+    // A new forced route can replace an outstanding delay on this actor.
+    if (clock < actor->end && actor->next < actor->actions.size() && actor->actions[actor->next].code != 47)
+        return false;
+    std::vector<RouteAction> pending;
+    int speed = actor->speed, width = actor->width ? actor->width : config.step_width;
+    bool pass = actor->through;
+    auto at = clock;
+    for (size_t i = first; i < steps.size(); ++i) {
+        const auto& step = steps[i];
+        const int code = step.code;
+        const bool unary = code == 29 || code == 31 || (code >= 44 && code <= 47);
+        if (step.args.size() != (unary ? 1u : (code == 21 || code == 28) ? 2u : 0u)) return false;
+        int arg = unary ? value(step.args.front()) : 0;
+        int slot = -1;
+        int duration = 0;
+        switch (code) {
+        case 0: case 1: case 2: case 3:
+        case 4: case 5: case 6: case 7: {
+            if (!on_map()) return false;
+            const int rate = (event ? config.event_speeds : config.hero_speeds).at(speed);
+            if (rate <= 0) return false;
+            constexpr Point delta[] = {{0,1},{-1,0},{1,0},{0,-1},{-1,1},{1,1},{-1,-1},{1,-1}};
+            constexpr Facing dir[] = {Facing::down,Facing::left,Facing::right,Facing::up};
+            const Point to{target.x + width*delta[code].x, target.y + width*delta[code].y};
+            auto clear = [&] {
+                if (pass) return true;
+                if (code < 4) return route_passable(target,to,dir[code],event);
+                const Point across{to.x,target.y}, vertical{target.x,to.y};
+                const Facing x = to.x < target.x ? Facing::left : Facing::right;
+                const Facing y = to.y < target.y ? Facing::up : Facing::down;
+                return route_passable(target,across,x,event) && route_passable(across,to,y,event) &&
+                       route_passable(target,vertical,y,event) && route_passable(vertical,to,x,event);
+            };
+            if (uint32_t(to.x) >= place.map.width*2 || uint32_t(to.y) >= place.map.height*2 || !clear()) {
+                if (flags & 2) continue;
+                return false;
+            }
+            target = to;
+            duration = (2 * config.tile_size * width + rate - 1) / rate;
+            break;
+        }
+        case 8: case 9: case 10: case 11: case 22: case 23: break;
+        case 26:
+            if (!event) return false;
+            break;
+        case 28:
+            if (!event || step.args[0] < 1100000 || step.args[0] >= 1100010 ||
+                step.args[1] >= 1000000) return false;
+            slot = step.args[0]-1100000;
+            arg = step.args[1];
+            break;
+        case 21: {
+            const auto dx = int64_t(step.args[0])*width, dy = int64_t(step.args[1])*width;
+            if (std::abs(dx) > 32767 || std::abs(dy) > 32767) return false;
+            if (dx || dy) {
+                if (!on_map()) return false;
+                const Point to{target.x+int(dx),target.y+int(dy)};
+                if (to.x < 0 || to.y < 0 || uint32_t(to.x) >= place.map.width*2-1 ||
+                    uint32_t(to.y) >= place.map.height*2-1 ||
+                    (!pass && !route_passable(target,to,std::nullopt,event))) {
+                    if (flags & 2) continue;
+                    return false;
+                }
+                target = to;
+                arg = std::abs(dx) > std::abs(dy) ? (dx < 0 ? 4 : 6) : (dy < 0 ? 8 : 2);
+            }
+            const int distance = int(std::hypot(double(dx),double(dy)));
+            duration = 2 * ((distance + 15 - speed) / 2);
+            break;
+        }
+        case 29: case 31:
+            if (arg < 0 || arg > 6) return false;
+            if (code == 29) speed = arg;
+            break;
+        case 38: case 39: pass = code == 38; break;
+        case 32: case 33: case 34: case 35: case 36: case 37: case 40: case 41: break;
+        case 50: case 51: case 52:
+            if (code-50 >= config.patterns) return false;
+            break;
+        case 45:
+            if (arg < 0 || arg > 255) return false;
+            break;
+        case 46:
+            if (arg < 0 || arg >= 65535 || db.system.size() <= 3 ||
+                size_t(arg) >= db.system[3].strings.size() || db.system[3].strings[arg].empty() ||
+                !db.system[3].strings[arg][0].ends_with(".ogg") ||
+                size_t(arg) >= db.system[3].numbers.size() || db.system[3].numbers[arg].size() < 2)
+                return false;
+            break;
+        case 44:
+            if (db.system.size() <= 8 || size_t(arg) >= db.system[8].strings.size() ||
+                db.system[8].strings[arg].empty()) return false;
+            break;
+        case 47:
+            if (arg < 0 || arg > 360000) return false;
+            duration = arg;
+            break;
+        case 48: case 49: width = code - 47; break;
+        default: return false;
+        }
+        const auto end = at + uint64_t(duration)*1000;
+        if (end - clock > 360000000) return false;
+        pending.push_back({at,end,code,arg,target,slot});
+        at = end;
+    }
+    if (first) locals[{place.name,event->id}] = staged;
+    if (actor == &initial) actor = &event_motion.insert_or_assign(event->id, std::move(initial)).first->second;
+    if (!event) actor->direction = int(facing);
+    actor->actions = std::move(pending);
+    actor->next = 0;
+    actor->end = at;
+    if ((flags & 4) && at > clock) wake = at;
+    advance_actor(*actor,event);
+    return true;
+}
+
+uint64_t World::routes_end() const {
+    uint64_t at = motion.end;
+    for (const auto& [id,state] : event_motion) at = std::max(at,state.end);
+    return at;
+}
+
+void World::advance_route() {
+    if (motion.next < motion.actions.size()) advance_actor(motion,nullptr);
+    if (event_motion.empty()) return;
+    for (auto& event : place.map.events) {
+        auto it = event_motion.find(event.id);
+        if (it == event_motion.end()) continue;
+        auto& state = it->second;
+        if (state.next < state.actions.size()) advance_actor(state,&event);
+    }
+}
+
+void World::advance_actor(Motion& state, Event* event) {
+    constexpr int directions[] = {2,4,6,8};
+    while (state.next < state.actions.size()) {
+        auto& a = state.actions[state.next];
+        if (clock < a.at) break;
+        if (a.code <= 3 && !state.fixed) state.direction = directions[a.code];
+        if (a.code >= 4 && a.code <= 7 && !state.fixed) {
+            // Select the four-direction fallback just once, including when
+            // a host update advances past the entire diagonal step.
+            if (!a.arg) {
+                const int horizontal = (a.code & 1) ? 6 : 4;
+                a.arg = state.direction == 10-horizontal ? horizontal : (a.code < 6 ? 2 : 8);
+            }
+            state.direction = a.arg;
+        }
+        if (a.code == 21 && a.arg && !state.fixed) state.direction = a.arg;
+        if (clock < a.end) break;
+        switch (a.code) {
+        case 0: case 1: case 2: case 3:
+        case 4: case 5: case 6: case 7: case 21:
+            if (event) {
+                event->x = uint32_t(a.target.x/2);
+                event->y = uint32_t(a.target.y/2);
+            } else player = {a.target.x/2, a.target.y/2};
+            state.remainder = {a.target.x%2, a.target.y%2};
+            break;
+        case 8: case 9: case 10: case 11: state.direction = directions[a.code-8]; break;
+        case 22: case 23: {
+            constexpr int ring[] = {2,4,8,6};
+            const auto i = std::find(std::begin(ring),std::end(ring),state.direction) - std::begin(ring);
+            state.direction = ring[(i + (a.code == 22 ? 1 : 3)) % 4];
+            break;
+        }
+        case 26: {
+            if (state.fixed) break;
+            const auto p = player_half();
+            const int dx = p.x-a.target.x, dy = p.y-a.target.y;
+            state.direction = std::abs(dx) > std::abs(dy) ? (dx < 0 ? 4 : 6) : (dy < 0 ? 8 : 2);
+            break;
+        }
+        case 28: locals[{place.name,event->id}].at(a.slot) = a.arg; break;
+        case 29: state.speed = a.arg; break;
+        case 31: state.animation_speed = a.arg; break;
+        case 32: case 33:
+            state.idle = a.code == 32;
+            state.idle_start = a.at;
+            break;
+        case 34: case 35: state.animate = a.code == 34; break;
+        case 36: case 37: state.fixed = a.code == 36; break;
+        case 38: case 39: state.through = a.code == 38; break;
+        case 40: case 41: state.above = a.code == 40; break;
+        case 44:
+            if (event) state.graphic = db.system.at(8).strings.at(a.arg).at(0);
+            else hero = db.system.at(8).strings.at(a.arg).at(0);
+            break;
+        case 45: state.opacity = a.arg; break;
+        case 46:
+            if (!sound({140,0,{(a.arg<<8)|32,0,0,0},{},{},{}},db.system)) {
+                unsupported = 201;
+                return;
+            }
+            sounds.back().frame = int(a.at/1000);
+            break;
+        case 48: case 49: state.width = a.code-47; break;
+        case 50: case 51: case 52: state.pattern = a.code-50; break;
+        }
+        ++state.next;
+    }
+    if (!event) {
+        facing = Facing(state.direction);
+        above_tiles = state.above;
+    }
+}
+
+Point World::route_pixels(const Motion& state, Point pos, bool is_player) const {
+    const int half = config.tile_size/2;
+    Point pixels{pos.x*half,pos.y*half};
+    if (state.next >= state.actions.size()) return pixels;
+    const auto& a = state.actions[state.next];
+    if (clock <= a.at) return pixels;
+    if (a.code == 21) {
+        const auto elapsed = int64_t(clock-a.at), length = int64_t(a.end-a.at);
+        pixels.x += int(elapsed*(a.target.x-pos.x)*half/length);
+        pixels.y += int(elapsed*(a.target.y-pos.y)*half/length);
+        return pixels;
+    }
+    if (a.code > 7) return pixels;
+    const int rate = (is_player ? config.hero_speeds : config.event_speeds).at(state.speed);
+    const auto distance = int(std::min<uint64_t>((clock-a.at)*rate/4000, config.tile_size));
+    pixels.x += std::clamp((a.target.x-pos.x)*half, -distance, distance);
+    pixels.y += std::clamp((a.target.y-pos.y)*half, -distance, distance);
+    return pixels;
+}
+
+int World::route_height(const Motion& state) const {
+    if (state.next >= state.actions.size()) return 0;
+    const auto& a = state.actions[state.next];
+    if (a.code != 21 || clock < a.at || clock >= a.end) return 0;
+    const auto frame = int((clock-a.at)/1000);
+    const auto length = int((a.end-a.at)/1000);
+    return frame * (length-frame) * 3 / (160/config.tile_size);
+}
+
+int World::route_pattern(const Motion& state, int fallback) const {
+    if (state.next >= state.actions.size() || state.actions[state.next].code > 7) {
+        if (!state.idle || state.animation_speed < 0 || state.animation_speed > 6 ||
+            clock < state.idle_start) return fallback;
+        // Idle animation accumulates three quarter-ticks per logical frame.
+        constexpr int normal[] = {0,6,10,16,24,60,84};
+        constexpr int wide[] = {0,3,5,8,12,40,63};
+        const int threshold = (config.patterns == 5 ? wide : normal)[state.animation_speed];
+        const int interval = threshold*4/3 + 1;
+        const int last = config.patterns-1;
+        const int phase = int((clock-state.idle_start)/1000/interval % (2*last));
+        return last - std::abs((phase+last/2) % (2*last) - last);
+    }
+    const auto& a = state.actions[state.next];
+    if (!state.animate || clock < a.at) return fallback;
+    const auto elapsed = clock - a.at;
+    const auto duration = a.end - a.at;
+    if (elapsed*4 < duration || elapsed*4 >= duration*3) return fallback;
+    return (state.next % 2) ? 0 : config.patterns-1;
+}
+
+Point World::player_pixels() const { return route_pixels(motion,player_half(),true); }
+int World::jump_height() const { return route_height(motion); }
+int World::player_pattern(int fallback) const {
+    return route_pattern(motion, motion.animate && fallback != 1 ? fallback : motion.pattern);
+}
+
+bool World::erase_event(const Command& cmd) {
+    if (cmd.args.size() != 2 || !cmd.texts.empty()) return false;
+    const int target = value(cmd.args[0]), duration = value(cmd.args[1]);
+    if ((target < 0 && target != -2) || duration < 0 || duration > 360000) return false;
+    const auto id = target == -2 ? event_id : uint32_t(target);
+    const auto& events = place.map.events;
+    auto it = std::find_if(events.begin(),events.end(),[id](const Event& e){ return e.id == id; });
+    if (it == events.end()) return false;
+    if (erased_events.contains(id)) return true;
+    // Freeze the visible sprite before cancelling its route. The executing
+    // frame owns its program, so self-erasure can finish the current command list.
+    ErasedEvent erased;
+    if (duration) {
+        if (auto pose = visible_event(*it)) {
+            erased = {{clock,uint64_t(duration)*1000},pose->half,pose->pixels,
+                      pose->direction,pose->pattern,pose->opacity,pose->chip,
+                      pose->above,pose->graphic,pose->airborne};
+        }
+    }
+    erased_events.emplace(id,std::move(erased));
+    event_motion.erase(id);
+    automatic_pages.erase(id);
+    std::erase(reserved_events,id);
+    return true;
+}
+
+std::optional<World::ActorPose> World::visible_event(const Event& event) const {
+    if (auto it = erased_events.find(event.id); it != erased_events.end()) {
+        const auto& e = it->second;
+        const int opacity = int(e.opacity * (1.f - e.fade.progress(clock)));
+        if (!opacity) return {};
+        return ActorPose{e.half,e.pixels,e.direction,e.pattern,opacity,e.above,e.graphic,e.chip,e.airborne};
+    }
+    const auto* page = active_page(event);
+    if (!page && !routed(event.id)) return {};
+    auto pose = event_pose(event,page);
+    if (page) pose.chip = page->chip;
+    return pose;
+}
+
+World::ActorPose World::event_pose(const Event& event, const Page* active) const {
+    static const Page empty{};
+    const auto& page = active ? *active : empty;
+    const int x = int(event.x), y = int(event.y);
+    const auto it = event_motion.find(event.id);
+    const auto index = it == event_motion.end() ? event.pages.size() : it->second.page;
+    const auto* owner = index < event.pages.size() ? &event.pages[index] : nullptr;
+    // A page change replaces the sprite settings, but the fractional
+    // coordinates still belong to the map event.
+    const auto remainder = it == event_motion.end() ? Point{} : it->second.remainder;
+    const Point half{2*x+remainder.x,2*y+remainder.y};
+    if (it == event_motion.end() || owner != active)
+        return {half,{half.x*config.tile_size/2,half.y*config.tile_size/2},page.direction,page.pattern,
+                page.opacity,(page.route.settings[4]&16) != 0,page.graphic};
+    const auto& state = it->second;
+    auto pixels = route_pixels(state,half,false);
+    const int height = route_height(state);
+    pixels.y -= height;
+    return {half,pixels,state.direction,route_pattern(state,state.pattern),state.opacity,
+            state.above,state.graphic ? *state.graphic : page.graphic,-1,height > 0};
+}
+
+bool World::save_variable(const Command& cmd) {
+    const auto& a = cmd.args;
+    if (a.size() != 4 || (a[3] != 0 && a[3] != 1)) return false;
+    const auto key = save_key(a[1]);
+    if (key.empty() || !fetch_slot(key)) return false;
+    const int address = a[3] ? value(a[2]) : a[2];
+    bool is_db = address >= 1100000000 && address < 1200000000;
+    bool text = (address >= 3000000 && address < 3100000) ||
+                (address >= 9900000 && address < 9901000);
+    int db_default = 0;
+    if (is_db) {
+        const size_t table = size_t(address / 1000000 % 100);
+        const size_t field = size_t(address % 100);
+        if (table >= db.state.size() || field >= db.state[table].fields.size()) return false;
+        text = db.state[table].fields[field] >= 2000;
+        if (!text && db.state[table].defaults.size() == db.state[table].fields.size())
+            db_default = db.state[table].defaults[field];
+    } else if (!text && !(address >= 2000000 && address < 3000000) &&
+               !(address >= 9000000 && address < 9001000)) {
+        return false;
+    }
+    auto found = slots.find(key);
+    if (cmd.opcode == 221) {
+        const bool exists = found != slots.end();
+        if (text) {
+            auto* dest = string_variable(a[0]);
+            if (!dest) return false;
+            if (exists && found->second.texts.contains(address)) {
+                *dest = found->second.texts.at(address);
+            } else if (exists && (is_db || address >= 9900000)) {
+                std::string val;
+                *dest = read_save_db_cell(found->second, address, nullptr, &val) ? std::move(val) : std::string{};
+            } else {
+                dest->clear();
+            }
+        } else {
+            auto* dest = variable(a[0]);
+            if (!dest) return false;
+            if (address == 9000024) *dest = exists;
+            else if (exists && found->second.numbers.contains(address)) {
+                *dest = found->second.numbers.at(address);
+            } else if (exists && is_db) {
+                int val = db_default;
+                *dest = read_save_db_cell(found->second, address, &val, nullptr) ? val : db_default;
+            } else {
+                *dest = is_db ? db_default : 0;
+            }
+        }
+        return true;
+    }
+    SaveSlot slot = found == slots.end() ? SaveSlot{} : found->second;
+    if (text) {
+        const auto* source = string_variable(a[0]);
+        if (!source) return false;
+        slot.texts[address] = *source;
+    } else {
+        const int number = value(a[0]);
+        slot.numbers[address] = number;
+    }
+    return store_slot(key,std::move(slot));
+}
+
+void World::parallel_frame(std::vector<ScriptIssue>& issues, unsigned& budget) {
+    for (const auto& event : db.common) {
+        const int trigger = event.trigger & 15;
+        if (trigger != 2 && trigger != 3) continue;
+        if (!budget) throw std::runtime_error("Parallel execution limit exceeded");
+        --budget;
+        auto& task = parallel[event.id];
+        if (task.failed || task.key_wait || task.wake > clock) continue;
+        if (task.stack.empty()) {
+            if (trigger == 2) {
+                const int address = event.condition_address;
+                int lhs;
+                try {
+                    lhs = address >= 1600000 && address < 1600100
+                        ? common_values[event.id][address - 1600000] : value(address);
+                } catch (const std::invalid_argument&) {
+                    issues.push_back({event.id, 0, 0, {address}});
+                    task.failed = true;
+                    continue;
+                }
+                if (!compare(lhs, event.condition_value, event.trigger >> 4)) continue;
+            }
+            task.stack.push_back({event.program, 0, 0, Call{event.id}});
+        }
+        run_parallel(task,event.id,issues,budget);
+    }
+    // A parallel map page owns its self variables and waits even when the
+    // foreground is inside a common event or waiting on a choice.
+    if (!options.empty()) sys[20] = int(selection);
+    for (const auto& event : place.map.events) {
+        const auto* page = active_page(event);
+        if (!page || page->trigger != 2) {
+            map_tasks.erase(event.id);
+            continue;
+        }
+        if (!budget) throw std::runtime_error("Parallel execution limit exceeded");
+        --budget;
+        auto& task = map_tasks[event.id];
+        const auto index = size_t(page - event.pages.data());
+        if (task.page != index) {
+            task = {};
+            task.page = index;
+        }
+        if (task.failed || task.key_wait || task.wake > clock) continue;
+        if (task.stack.empty()) task.stack.push_back({page->commands,0,0});
+        const auto foreground = event_id;
+        event_id = event.id;
+        run_parallel(task,event.id,issues,budget);
+        event_id = foreground;
+    }
+}
+
+void World::run_parallel(Parallel& task, uint32_t owner, std::vector<ScriptIssue>& issues,
+                         unsigned& budget) {
+    task.wake = 0;
+    foreground_busy = talking();
+    in_parallel = true;
+    frames.swap(task.stack);
+    std::swap(wake, task.wake);
+    key_wait.swap(task.key_wait);
+    run_commands(budget, &task);
+    key_wait.swap(task.key_wait);
+    if (unsupported) {
+        task.failed = true;
+        size_t pc = 0;
+        Args args;
+        if (!frames.empty()) {
+            const auto& frame = frames.back();
+            pc = frame.pc;
+            if (pc && frame.program[pc-1].opcode == unsupported) --pc;
+            if (pc < frame.program.size()) {
+                const auto& cmd = frame.program[pc];
+                args = cmd.args;
+                pc = cmd.source_index.value_or(pc);
+            }
+        }
+        for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
+            if (it->call) { owner = it->call->id; break; }
+        }
+        issues.push_back({owner, pc, unsupported, std::move(args)});
+        unsupported = 0;
+    }
+    frames.swap(task.stack);
+    std::swap(wake, task.wake);
+    in_parallel = false;
+}
+
 std::string World::inventory() const {
     // In the sample system, user table 2 holds item names, the linked state table holds counts.
+    if (db.user.size() <= 2) return {};
     const auto& names = db.user.at(2).strings;
     for (const auto& table : db.state) {
         if (table.linked_table != 2) continue;
@@ -168,29 +1151,142 @@ std::string World::inventory() const {
     return {};
 }
 
+int World::random_inclusive(int a, int b) {
+    // WOLF 942820 Park-Miller LCG, rejecting values > 2_000_000_000.
+    uint32_t next = rng_state ? rng_state : 12345u;
+    do {
+        next = uint32_t((uint64_t(next) * 16807ull) % 2147483647ull);
+        if (!next) next = 1;
+    } while (next > 2000000000u);
+    rng_state = next;
+    const int64_t lo = std::min(a, b), hi = std::max(a, b);
+    const uint64_t width = uint64_t(hi - lo) + 1ull;
+    return int(lo + int64_t(uint64_t(next) % width));
+}
+
 bool World::calculate(const Command& cmd) {
     const auto& a = cmd.args;
-    if (a.size() != 4) return false;
-    int* dest = variable(a[0]);
+    if (a.size() == 5 && (a[3] & ~0x700) == 0x10000) {
+        // The final argument is an inclusive offset, not a count.
+        if (a[4] < 0 || a[4] >= 10000 || a[0] > std::numeric_limits<int>::max()-a[4]) return false;
+        int result = value(a[1]);
+        if (!assign(result,value(a[2]),1)) return false;
+        // Stage all results so an invalid last address or arithmetic overflow
+        // cannot leave the first part of the range modified.
+        std::vector<std::pair<int*,int>> targets;
+        for (int i = 0; i <= a[4]; ++i) {
+            if (a[4] > 0 && string_variable(a[0] + i)) continue; // A0EF75: skip string slots in nonzero range
+            auto* target = variable(a[0]+i);
+            if (!target) return false;
+            int next = *target;
+            if (!assign(next,result,(a[3] >> 8) & 7)) return false;
+            targets.emplace_back(target,next);
+        }
+        for (auto [target,next] : targets) *target = next;
+        return true;
+    }
+    // Some legacy single-target commands retain three unused zero fields.
+    // Never reinterpret a truncated range or a nonzero extension as padding.
+    if (a.size() != 4 && !(a.size() == 7 && !a[4] && !a[5] && !a[6])) return false;
+    const int flags = a[3];
+    const int operation = flags & ~0x7d;
+    if ((flags & 0x24) == 0x24 || (flags & 0x48) == 0x48) return false;
+    int* dest = variable((flags & 16) ? value(a[0]) : a[0]);
     if (!dest) return false;
-    int operand = value(a[1]);
-    int rhs = value(a[2]);
-    if (a[3] == 0x800 && !rhs) {
+    auto operand_value = [&](int raw, int literal, int indirect) {
+        if (flags & literal) return raw;
+        const int number = value(raw);
+        return flags & indirect ? value(number) : number;
+    };
+    int operand = operand_value(a[1], 4, 32);
+    int rhs = operand_value(a[2], 8, 64);
+    int result = *dest;
+    if (flags & 1) {
+        int64_t rhs_val = operand;
+        const int rhs_op = operation >> 12;
+        if (operation == 0x800 && !rhs) {
+            result = int(std::clamp<int64_t>(operand < 0 ? -int64_t(operand) : int64_t(operand), -999999, 999999));
+        } else if (operation == 0x102 || operation == 0x202) {
+            const int64_t delta = int64_t(operand) + int64_t(rhs);
+            const int64_t total = int64_t(*dest) + (operation == 0x102 ? delta : -delta);
+            result = int(std::clamp<int64_t>(total, -999999, 999999));
+        } else if (operation == 0x3302) {
+            if (!rhs) return false;
+            const int64_t scaled = int64_t(*dest) * int64_t(operand) / int64_t(rhs);
+            result = int(std::clamp<int64_t>(scaled, -999999, 999999));
+        } else {
+            if ((operation & ~0x7700) || rhs_op > 6) return false;
+            if (rhs_op == 6) {
+                rhs_val = random_inclusive(operand, rhs);
+            } else {
+                switch (rhs_op) {
+                case 0: rhs_val = int64_t(operand) + int64_t(rhs); break;
+                case 1: rhs_val = int64_t(operand) - int64_t(rhs); break;
+                case 2: rhs_val = int64_t(operand) * int64_t(rhs); break;
+                case 3: rhs_val = int64_t(operand) / (rhs ? int64_t(rhs) : 1); break;
+                case 4: rhs_val = int64_t(operand) % (rhs ? int64_t(rhs) : 1); break;
+                case 5: rhs_val = int64_t(int32_t(uint32_t(operand) & uint32_t(rhs))); break;
+                default: return false;
+                }
+            }
+            int64_t out = *dest;
+            switch ((operation >> 8) & 7) {
+            case 0: out = rhs_val; break;
+            case 1: out += rhs_val; break;
+            case 2: out -= rhs_val; break;
+            case 3:
+                // Avoid signed int64 overflow when chaining large products before clamping.
+                if (out == 0 || rhs_val == 0) out = 0;
+                else {
+                    const bool neg = (out < 0) != (rhs_val < 0);
+                    const uint64_t a_abs = out < 0 ? uint64_t(-(out + 1)) + 1 : uint64_t(out);
+                    const uint64_t b_abs = rhs_val < 0 ? uint64_t(-(rhs_val + 1)) + 1 : uint64_t(rhs_val);
+                    const uint64_t prod = (a_abs > 999999ull || b_abs > 999999ull || a_abs * b_abs > 999999ull)
+                        ? 999999ull : a_abs * b_abs;
+                    out = neg ? -int64_t(prod) : int64_t(prod);
+                }
+                break;
+            case 4: out /= (rhs_val ? rhs_val : 1); break;
+            case 5: out %= (rhs_val ? rhs_val : 1); break;
+            case 6: out = std::max(out, rhs_val); break;
+            case 7: out = std::min(out, rhs_val); break;
+            default: return false;
+            }
+            result = int(std::clamp<int64_t>(out, -999999, 999999));
+        }
+        *dest = result;
+        return true;
+    }
+    if (operation == 0x800 && !rhs) {
         if (operand == std::numeric_limits<int>::min()) return false;
-        *dest = operand < 0 ? -operand : operand;
-        return true;
-    }
-    if (a[3] == 0x3302) { // scale the destination by a fraction before rounding
-        if (!rhs) return false;
-        auto result = std::int64_t(*dest) * operand / rhs;
-        if (result < std::numeric_limits<int>::min() || result > std::numeric_limits<int>::max())
+        result = operand < 0 ? -operand : operand;
+    } else if (operation == 0x102 || operation == 0x202) {
+        // Real intermediate mode with addition on the right has no fractional
+        // term. Widen both steps before checking the final integer range.
+        const auto delta = std::int64_t(operand) + rhs;
+        const auto total = std::int64_t(*dest) + (operation == 0x102 ? delta : -delta);
+        if (total < std::numeric_limits<int>::min() || total > std::numeric_limits<int>::max())
             return false;
-        *dest = int(result);
-        return true;
+        result = int(total);
+    } else if (operation == 0x3302) {
+        if (!rhs) return false;
+        const auto scaled = std::int64_t(*dest) * operand / rhs;
+        if (scaled < std::numeric_limits<int>::min() || scaled > std::numeric_limits<int>::max())
+            return false;
+        result = int(scaled);
+    } else {
+        const int rhs_op = operation >> 12;
+        if ((operation & ~0x7700) || rhs_op > 6) return false;
+        if (rhs_op == 6) {
+            operand = random_inclusive(operand, rhs);
+        } else {
+            const int bin = rhs_op == 5 ? 9 : 1 + rhs_op;
+            if (!assign(operand, rhs, bin)) return false;
+        }
+        if (!assign(result, operand, (operation >> 8) & 7)) return false;
     }
-    if (a[3] == 0x4000) return assign(operand, rhs, 5) && assign(*dest, operand, 0);
-    if (a[3] & ~0x3700) return false;
-    return assign(operand, rhs, 1 + (a[3] >> 12)) && assign(*dest, operand, (a[3] >> 8) & 7);
+    *dest = flags & 1 ? std::clamp(result, -999999, 999999) : result;
+    return true;
 }
 
 bool World::loop(const Command& cmd) {
@@ -210,25 +1306,93 @@ bool World::loop(const Command& cmd) {
     return false;
 }
 
-bool World::sound(const Command& cmd) {
+bool World::sound(const Command& cmd, const std::vector<Table>& system) {
     const auto& a = cmd.args;
-    if (a.size() < 6 || a.size() > 8 || a[1] || a[2] || a[3] || sounds.size() >= 32)
-        return false;
-    Sound effect{};
-    if (a[0] == 0x2000020 && cmd.texts.size() == 1) {
-        auto name = expand(cmd.texts.front());
-        name = name.substr(0, name.find_first_of("\r\n"));
-        effect = {name, value(a[4]), value(a[5]), a.size() >= 7 ? value(a[6]) : 0};
-    } else if (a[0] == 32 && a.size() == 8 && !a[4] && !a[5] && !a[6] && db.system.size() > 3) {
-        const auto& table = db.system[3];
-        if (table.fields != Args{2000,1000,1001,1002} || table.numbers.empty()) return false;
-        const auto& row = table.numbers.front();
-        effect = {table.strings.front().front(), row[0], row[1], value(a[7])};
+    if (a.size() < 4 || a.size() > 8 || a[3] || sounds.size() >= 32) return false;
+    const auto bits = uint32_t(a[0]);
+    const int exec = bits & 15;
+    const int kind = (bits >> 4) & 15;
+    if (exec > 3 || kind > 2) return false;
+    // Preload and cache-release commands do not alter active playback.
+    if (exec != 0) return true;
+    Sound cue;
+    cue.channel = SoundChannel(kind);
+    const bool effect = cue.channel == SoundChannel::effect;
+    const auto source = bits >> 24;
+    cue.frame = title_frame();
+    cue.fade = value(a[1]);
+    if (cue.fade < 0 || cue.fade > 360000) return false;
+    auto update_track = [&](bool playing, int db_id) {
+        if (effect) return;
+        auto& track = kind == 0 ? bgm_track : bgs_track;
+        auto& sys_str = system_strings[kind == 0 ? 33 : 34];
+        if (!playing) {
+            track = {};
+            sys_str.clear();
+            return;
+        }
+        track.active = true;
+        track.id = db_id;
+        track.start = clock;
+        track.pitch = cue.pitch;
+        track.duration_ms = 0;
+        sys[kind == 0 ? 95 : 97] = cue.volume;
+        sys[kind == 0 ? 96 : 98] = cue.pitch;
+        sys_str = cue.file;
+        if (!data.empty() && !cue.file.empty()) {
+            try {
+                track.duration_ms = audio_duration_ms(audio_asset(data, cue.file));
+            } catch (const std::exception&) {
+            }
+        }
+    };
+    int db_id = -1;
+    if (source == 2 && !a[2] && a.size() >= 6 && cmd.texts.size() == 1) {
+        cue.file = expand(cmd.texts.front());
+        cue.file.resize(std::min(cue.file.size(), cue.file.find_first_of("\r\n")));
+        if (!effect && cue.file.empty()) {
+            // A direct BGM/BGS stop carries the same fade as a database stop.
+            update_track(false, -1);
+            sounds.push_back(std::move(cue));
+            return true;
+        }
+        cue.volume = value(a[4]);
+        cue.pitch = value(a[5]);
+        if (effect && a.size() >= 7) cue.pan = value(a[6]);
+        if (!effect && a.size() >= 7 && value(a[6])) return false; // custom loop point
+    } else if (source <= 1 || (bits >> 8) == 0xffffff) {
+        const int id = source == 1 ? value(a[2]) : int((bits >> 8) & 65535);
+        if (id == -1 || id == 65535) {
+            if (effect && cue.fade) return false;
+            update_track(false, -1);
+            sounds.push_back(std::move(cue)); // an empty file stops this channel
+            return true;
+        }
+        db_id = id;
+        const auto table_index = size_t(kind + 1);
+        if (system.size() <= table_index || id < 0) return false;
+        const auto& table = system[table_index];
+        const auto row = size_t(id);
+        if (row >= table.strings.size() || row >= table.numbers.size() ||
+            table.strings[row].empty() || table.numbers[row].size() < 2) return false;
+        cue.file = table.strings[row][0];
+        cue.volume = table.numbers[row][0];
+        cue.pitch = table.numbers[row][1];
+        if (a.size() == 8) cue.pan = value(a[7]);
     } else return false;
-    if (!effect.file.ends_with(".ogg") || effect.pitch < 10 || effect.pitch > 400) return false;
-    effect.volume = std::clamp(effect.volume, 0, 100);
-    effect.pan = std::clamp(effect.pan, -255, 255);
-    sounds.push_back(std::move(effect));
+    // A silent terrain entry can expand to an empty effect name. This
+    // is not a stop-all command and must not occupy an audio channel.
+    if (effect && cue.fade && (cue.pan || cue.file.empty())) return false;
+    if (effect && source == 2 && cue.file.empty() && !cue.volume && !cue.pitch) return true;
+    if (!cue.pitch) cue.pitch = 100;
+    if (!cue.volume && (source < 2 || effect)) cue.volume = 100;
+    if (!cue.file.ends_with(".ogg") && !cue.file.ends_with(".mp3") &&
+        !cue.file.ends_with(".wav") && !cue.file.ends_with(".mid")) return false;
+    if (cue.pitch < 10 || cue.pitch > 400) return false;
+    cue.volume = std::clamp(cue.volume, 0, 100);
+    cue.pan = std::clamp(cue.pan, -255, 255);
+    update_track(true, db_id);
+    sounds.push_back(std::move(cue));
     return true;
 }
 
@@ -236,8 +1400,13 @@ bool World::picture(const Command& cmd) {
     const auto& a = cmd.args;
     if (a.size() < 3 || a[2] != 0) return false;
     const int id = value(a[1]);
-    if (a[0] == 0x1022 && a.size() == 3) {
-        pictures.erase(id);
+    if ((a[0] & 15) == 2 && !(a[0] & ~0x100ffff)) {
+        const bool range = (a[0] & 0x1000000) != 0;
+        if (range ? (a.size() != 6 || a[3] || a[4]) : a.size() != 3) return false;
+        const int last = range ? value(a[5]) : id;
+        if (last < id) return false;
+        pictures.erase(pictures.lower_bound(id), pictures.upper_bound(last));
+        std::erase_if(startup_pictures, [&](const auto& layer) { return id <= layer.id && layer.id <= last; });
         return true;
     }
     if (a[0] != 0x1020 || a.size() != 11 || a[3] != 1 || a[4] != 1 || a[5] != 1 ||
@@ -259,10 +1428,16 @@ bool World::condition(const Command& cmd) {
     int selected = 0;
     for (int i = 0; i < count; ++i) {
         if (text) {
-            int ref = a[1+i];
-            auto* s = string_variable(ref & 0xfffffff);
-            if (!s || (ref >> 28) < 0 || (ref >> 28) > 1 || size_t(i) >= cmd.texts.size()) return false;
-            if ((*s == expand(cmd.texts[i])) != bool(ref >> 28)) {
+            const uint32_t ref = uint32_t(a[1+i]);
+            const uint32_t mode = ref >> 28;
+            auto* s = string_variable(int(ref & 0xfffffff));
+            if (!s || mode > 3 || size_t(i) >= cmd.texts.size()) return false;
+            const auto rhs = expand(cmd.texts[i]);
+            const bool matched = mode == 0 ? (*s == rhs)
+                               : mode == 1 ? (*s != rhs)
+                               : mode == 2 ? (s->find(rhs) != std::string::npos)
+                                           : s->starts_with(rhs);
+            if (matched) {
                 selected = i + 1;
                 break;
             }
@@ -299,20 +1474,21 @@ bool World::jump(const Command& cmd) {
     for (size_t depth = frames.size(); depth; --depth) {
         const auto& frame = frames[depth-1];
         const auto& program = frame.program;
-        bool zero_loop = false;
+        bool helper_loop = false;
         for (size_t j = 0; j < program.size(); ++j) {
             const auto& c = program[j];
             if (c.indent == frame.indent)
-                zero_loop = c.opcode == 179 && c.args.size() == 1 && c.args.front() == 0;
+                helper_loop = c.opcode == 179 && c.args.size() == 1 &&
+                              (c.args.front() == 0 || c.args.front() == 1);
             if (c.opcode != 212 || c.texts.empty() || c.texts.front() != name) continue;
             if (c.indent == frame.indent) {
                 frames.resize(depth);
                 frames.back().pc = j + 1;
                 return true;
             }
-            // The basic system places shared helper labels inside zero-count
-            // loops. Keep the caller block reachable for its return label.
-            if (zero_loop && c.indent == frame.indent + 1) {
+            // Shared helpers may also run once during initialization.
+            // Keep the caller block reachable for its return label.
+            if (helper_loop && c.indent == frame.indent + 1) {
                 auto end = j + 1;
                 while (end < program.size() && program[end].indent > frame.indent) ++end;
                 if (end == program.size() || program[end].opcode != 498) return false;
@@ -322,6 +1498,86 @@ bool World::jump(const Command& cmd) {
             }
         }
         if (frame.call) break;
+    }
+    // Fall back to jumping into any nested block (if/else/choice/loop) inside the
+    // current event or common-event root program, matching official Game.exe label jumps.
+    size_t root = 0;
+    for (size_t depth = frames.size(); depth; --depth) {
+        if (frames[depth - 1].call) { root = depth - 1; break; }
+    }
+    const auto& program = frames[root].program;
+    const int base_indent = frames[root].indent;
+    for (size_t j = 0; j < program.size(); ++j) {
+        const auto& target = program[j];
+        if (target.opcode != 212 || target.texts.empty() || target.texts.front() != name) continue;
+        if (target.indent < base_indent) continue;
+        if (target.indent == base_indent) {
+            frames.resize(root + 1);
+            frames.back().pc = j + 1;
+            return true;
+        }
+        // Build the chain of enclosing blocks from base_indent up to target.indent - 1.
+        struct Block { size_t body_start, body_end, resume_pc; int indent, repeats; };
+        std::vector<Block> chain;
+        bool valid = true;
+        size_t cur_begin = 0, cur_end = program.size();
+        for (int lvl = base_indent; lvl < target.indent; ++lvl) {
+            // Find the nearest command at indent == lvl strictly before j inside [cur_begin, cur_end).
+            size_t opener = j;
+            bool found_opener = false;
+            for (size_t k = j; k > cur_begin; --k) {
+                if (program[k - 1].indent == lvl) {
+                    opener = k - 1;
+                    found_opener = true;
+                    break;
+                }
+            }
+            if (!found_opener) { valid = false; break; }
+            const int op = program[opener].opcode;
+            if (op == 170 || op == 179) {
+                size_t close = j + 1;
+                while (close < cur_end && program[close].indent > lvl) ++close;
+                if (close >= cur_end || program[close].indent != lvl || program[close].opcode != 498) {
+                    valid = false;
+                    break;
+                }
+                const int reps = op == 170 ? -1 : 1;
+                chain.push_back({opener + 1, close, close + 1, lvl + 1, reps});
+                cur_begin = opener + 1;
+                cur_end = close;
+            } else if (op == 401 || op == 420 || op == 421) {
+                size_t branch_end = j + 1;
+                while (branch_end < cur_end && program[branch_end].indent > lvl) ++branch_end;
+                size_t end_if = branch_end;
+                while (end_if < cur_end) {
+                    if (program[end_if].indent == lvl && program[end_if].opcode == 499) break;
+                    ++end_if;
+                }
+                if (end_if >= cur_end || program[end_if].indent != lvl || program[end_if].opcode != 499) {
+                    valid = false;
+                    break;
+                }
+                chain.push_back({opener + 1, branch_end, end_if + 1, lvl + 1, 0});
+                cur_begin = opener + 1;
+                cur_end = branch_end;
+            } else {
+                valid = false;
+                break;
+            }
+        }
+        if (!valid) continue;
+        frames.resize(root + 1);
+        size_t parent_offset = 0;
+        for (size_t idx = 0; idx < chain.size(); ++idx) {
+            const auto& blk = chain[idx];
+            frames.back().pc = blk.resume_pc - parent_offset;
+            const size_t next_pc = (idx + 1 == chain.size()) ? (j + 1 - blk.body_start) : 0;
+            Frame child{{program.begin() + blk.body_start, program.begin() + blk.body_end},
+                        next_pc, blk.indent, {}, blk.repeats};
+            frames.push_back(std::move(child));
+            parent_offset = blk.body_start;
+        }
+        return true;
     }
     return false;
 }
@@ -347,36 +1603,86 @@ bool World::shop_menu(int result) {
 
 bool World::call_common(const Command& cmd) {
     const auto& a = cmd.args;
-    if (a.size() < 2 || (a[1] & ~0x10000ff)) return false;
+    if (a.size() < 2 || (a[1] & ~0x101f0ff)) return false;
+    uint32_t target_id = 0;
+    bool has_id = false;
+    if (cmd.opcode == 210) {
+        const int raw = a[0] >= 1000000 ? value(a[0]) : a[0];
+        if (raw >= 500000 && raw < 600000) {
+            target_id = uint32_t(raw - 500000);
+            has_id = true;
+        } else if (raw >= 600000 && raw < 700000 && !db.common.empty()) {
+            int64_t current = -1;
+            for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
+                if (it->call) { current = int64_t(it->call->id); break; }
+            }
+            const int64_t idx = std::clamp<int64_t>(current + int64_t(raw) - 600100, 0,
+                                                    int64_t(db.common.size()) - 1);
+            target_id = uint32_t(idx);
+            has_id = true;
+        } else if (a[0] >= 1000000 && raw >= 0 && raw < 10000) {
+            target_id = uint32_t(raw);
+            has_id = true;
+        }
+        if (!has_id) return false;
+    }
     auto match = [&](const Common& c) {
         if (cmd.opcode == 300) return !cmd.texts.empty() && c.name == cmd.texts.front();
-        return a[0] >= 500000 && c.id == uint32_t(a[0] - 500000);
+        return c.id == target_id;
     };
-    auto target = std::find_if(db.common.begin(), db.common.end(), match);
-    if (target == db.common.end() || target->strings || target->numeric > 5) return false;
-    const size_t count = a[1] & 255;
+    const size_t count = a[1] & 15;
+    const size_t texts = (a[1] >> 4) & 15;
+    const unsigned literals = (a[1] >> 12) & 31;
     const bool returning = (a[1] & 0x1000000) != 0;
-    if (a.size() != 2 + count + returning) return false;
-    // Use the host menu for the sample's purchase window. The common events
-    // still populate prices, gate purchases, adjust stock and charge money.
-    for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
-        if (!it->call) continue;
-        if (it->call->id == 84 && it->call->values[0] == 2) {
-            if (target->name == "X[移]┣ お店　描画" && !returning) return true;
-            if (target->name == "X[共]万能ｳｨﾝﾄﾞｳ選択実行" && returning && count == 2)
-                return variable(a.back()) && shop_menu(a.back());
-        }
-        break;
+    if (a.size() != 2 + count + texts + returning || cmd.texts.size() > 1 + texts ||
+        (literals >> texts)) return false;
+    auto target = std::find_if(db.common.begin(), db.common.end(), match);
+    if (target == db.common.end()) {
+        // Calling a deleted/absent common event by name (op 300) is a no-op in Game.exe.
+        return cmd.opcode == 300 && !cmd.texts.empty() && !cmd.texts.front().empty();
     }
-    if (count != target->numeric) return false;
+    if (target->strings > 5 || target->numeric > 5 || texts > target->strings) return false;
+    // Only the explicit quest sandbox may substitute the sample shop UI.
+    if (sample_quest_preview) {
+        for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
+            if (!it->call) continue;
+            if (it->call->id == 84 && common_values[84][0] == 2) {
+                if (target->name == "X[移]┣ お店　描画" && !returning) return true;
+                if (target->name == "X[共]万能ｳｨﾝﾄﾞｳ選択実行" && returning && count == 2)
+                    return variable(a.back()) && shop_menu(a.back());
+            }
+            break;
+        }
+    }
+    // Older calls may predate trailing parameters. Persistent cself slots retain
+    // previous values; only supplied numeric/string arguments overwrite slots 0..4 / 5..9.
+    if (count > target->numeric) return false;
+    std::array<int, 5> arg_values{};
+    for (size_t i = 0; i < count; ++i) arg_values[i] = value(a[2 + i]);
+    std::array<std::string, 5> arg_texts{};
+    for (size_t i = 0; i < texts; ++i) {
+        if (literals & (1u << i)) {
+            if (cmd.texts.size() <= i+1) return false;
+            arg_texts[i] = expand(cmd.texts[i+1]);
+        } else {
+            const auto* source = string_variable(a[2 + count + i]);
+            if (!source) return false;
+            arg_texts[i] = *source;
+        }
+    }
     Call call;
     call.id = target->id;
-    for (size_t i = 0; i < count; ++i) call.values[i] = value(a[2 + i]);
-    if (returning) {
-        if (target->result < 0 || target->result >= 100 || !variable(a.back())) return false;
+    if (returning && target->result >= 0) {
+        if (target->result >= 100) return false;
+        const bool str_ret = target->result >= 5 && target->result <= 9;
+        if (str_ret ? !string_variable(a.back()) : !variable(a.back())) return false;
         call.result = target->result;
         call.destination = a.back();
     }
+    auto& dst_nums = common_values[target->id];
+    for (size_t i = 0; i < count; ++i) dst_nums[i] = arg_values[i];
+    auto& dst_strs = common_strings[target->id];
+    for (size_t i = 0; i < texts; ++i) dst_strs[i] = std::move(arg_texts[i]);
     frames.push_back({target->program, 0, 0, call});
     return true;
 }
@@ -385,40 +1691,89 @@ void World::finish_frame() {
     auto call = std::move(frames.back().call);
     frames.pop_back();
     if (call && call->result >= 0) {
-        // Resolve the result in the caller, after removing the callee's local variables.
-        if (auto* dest = variable(call->destination)) *dest = call->values[call->result];
+        // Resolve the result in the caller, after removing the callee's frame.
+        if (call->result >= 5 && call->result <= 9) {
+            if (auto* dest = string_variable(call->destination))
+                *dest = common_strings[call->id][call->result - 5];
+        } else if (auto* dest = variable(call->destination)) {
+            *dest = common_values[call->id][call->result];
+        }
     }
 }
 
 bool World::formation(const Command& cmd) {
     const auto& a = cmd.args;
+    if (a == Args{0x54} || a == Args{0x64}) {
+        party_hidden = a[0] == 0x54;
+        // The leader can subsequently receive its own opacity via a route.
+        motion.opacity = party_hidden ? 0 : 255;
+        return true;
+    }
+    if (a == Args{4}) {
+        std::erase(followers, std::string{});
+        if (hero.empty() && !followers.empty()) {
+            hero = std::move(followers.front());
+            followers.erase(followers.begin());
+        }
+        return true;
+    }
     if (a == Args{20}) {
         followers.clear();
         return true;
     }
-    if (a.size() != 3 || a[0] != 257) return false;
-    int slot = value(a[1]);
-    const auto* file = string_variable(a[2]);
-    if (!file || file->empty() || slot < 1 || slot > 6) return false;
-    if (slot == 1) hero = *file;
+    std::string file;
+    if (a.size() == 2 && a[0] == 2 && cmd.texts.size() == 1) {
+        file = expand(cmd.texts.front());
+    } else if (a.size() == 3 && a[0] == 257) {
+        auto* source = string_variable(a[2]);
+        if (!source) return false;
+        file = *source;
+    } else return false;
+    const int slot = value(a[1]);
+    if (file.empty() || slot < 1 || slot > 6) return false;
+    if (slot == 1) hero = file;
     else {
         followers.resize(std::max(followers.size(), size_t(slot-1)));
-        followers[slot-2] = *file;
+        followers[slot-2] = file;
     }
     return true;
 }
 
+std::optional<std::string_view> GameData::row_name(const Table& table, size_t row) const {
+    const Table* cur = &table;
+    for (int hops = 0; hops < 16; ++hops) {
+        if (size_t(cur->linked_table) < user.size()) {
+            cur = &user[cur->linked_table];
+            break;
+        }
+        if (size_t(cur->linked_state) >= state.size()) break;
+        cur = &state[cur->linked_state];
+    }
+    const bool has_text = row < cur->strings.size() && !cur->strings[row].empty();
+    if (cur->row_mode == 1 && has_text) return cur->strings[row][0];
+    if (row < cur->row_names.size()) return cur->row_names[row];
+    if (has_text) return cur->strings[row][0];
+    return {};
+}
+
 bool World::database(const Command& cmd) {
     const auto& a = cmd.args;
-    const bool literal = a.size() == 4 && a[3] == 0x50002 && !cmd.texts.empty();
-    if (!literal && (a.size() != 5 || (a[3] & ~0x71270))) return false;
-    bool fixed = (a[3] & 0x200) != 0, read = (a[3] & 0x1000) != 0;
-    auto& tables = fixed ? db.user : db.state;
+    // Table, row and field selectors can independently use names. The low
+    // bits specify a literal string even when only the table has a name.
+    const bool literal = a.size() == 4 && (a[3] & ~0x70010) == 2 && !cmd.texts.empty();
+    if (!literal && (a.size() != 5 || (a[3] & ~0x71370))) return false;
+    const int family = a[3] & 0x300;
+    if (family == 0x300) return false;
+    const bool fixed = family != 0, read = (a[3] & 0x1000) != 0;
+    auto& tables = family == 0x100 ? db.system : fixed ? db.user : db.state;
     Table* t = nullptr;
     if ((a[3] & 0x10000) && cmd.texts.size() > 1 && !cmd.texts[1].empty()) {
         for (auto& candidate : tables)
             if (candidate.name == cmd.texts[1]) { t = &candidate; break; }
-    } else if (a[0] >= 0 && size_t(a[0]) < tables.size()) t = &tables[a[0]];
+    } else {
+        const int table = value(a[0]);
+        if (table >= 0 && size_t(table) < tables.size()) t = &tables[table];
+    }
     if (!t || (fixed && !read)) return false;
     auto resolve = [&](size_t i, const auto& names) {
         if (!(a[3] & (0x10000 << i)) || cmd.texts.size() <= i+1 || cmd.texts[i+1].empty())
@@ -428,9 +1783,29 @@ bool World::database(const Command& cmd) {
     };
     const auto op = (a[3] >> 4) & 7;
     const int row = resolve(1, t->row_names), col = resolve(2, t->field_names);
+    // Count operands are literal selectors. An unresolved name or a
+    // variable that happens to contain -1 must not become a count query.
+    if (read && ((a[1] == -1 && !(a[3] & 0x20000)) ||
+                 (a[2] == -1 && !(a[3] & 0x40000)))) {
+        const auto length = a[1] == -1 ? t->numbers.size() : t->fields.size();
+        auto* dest = variable(a[4]);
+        return dest && assign(*dest,int(length),op);
+    }
+    // col == -3 queries a row's display name (numeric row) or resolves a row name to its index.
+    if (read && a[2] == -3 && !(a[3] & 0x40000)) {
+        const bool by_name = (a[3] & 0x20000) && cmd.texts.size() > 2 && !cmd.texts[2].empty();
+        if (by_name) {
+            auto* dest = variable(a[4]);
+            return dest && assign(*dest, row >= 0 ? row : -1, op);
+        }
+        auto* dest = string_variable(a[4]);
+        if (!dest || row < 0) return false;
+        const auto name = db.row_name(*t,row);
+        return assign_text(*dest, expand(std::string(name.value_or(""))), op);
+    }
     // -2 resets a whole table or a single row, using project defaults by field,
     // not whatever values happened to be in the game when it was loaded.
-    if (!read && !op && (row == -2 || col == -2)) {
+    if (!literal && !read && !op && (row == -2 || col == -2)) {
         if ((row != -2 && size_t(row) >= t->numbers.size()) || t->fields.size() != t->defaults.size())
             return false;
         const size_t first = row == -2 ? 0 : size_t(row);
@@ -444,58 +1819,141 @@ bool World::database(const Command& cmd) {
         }
         return true;
     }
-    if (size_t(row) >= t->numbers.size() || size_t(col) >= t->fields.size()) return false;
+    if (row < 0 || col < 0 || size_t(col) >= t->fields.size()) return false;
     const auto key = t->fields[col];
+    if (size_t(row) >= t->numbers.size()) {
+        // Mutable numeric reads beyond the stored rows use project defaults.
+        if (read && !fixed && key < 2000 && t->defaults.size() == t->fields.size()) {
+            auto* dest = variable(a[4]);
+            return dest && assign(*dest, t->defaults[col], op);
+        }
+        return false;
+    }
     if (literal) {
         if (key < 2000 || size_t(key-2000) >= t->strings[row].size()) return false;
-        t->strings[row][key-2000] = expand(cmd.texts.front());
-        return true;
+        return assign_text(t->strings[row][key-2000],expand(cmd.texts.front()),op);
     }
     if (key >= 2000) {
         auto* str = string_variable(a[4]);
-        if (op || !str || size_t(key-2000) >= t->strings[row].size()) return false;
+        if (!str || size_t(key-2000) >= t->strings[row].size()) return false;
         auto& field = t->strings[row][key-2000];
-        if (read) *str = field;
-        else field = *str;
-        return true;
+        return read ? assign_text(*str,field,op) : assign_text(field,*str,op);
     }
-    auto index = size_t(key - 1000);
-    if (index >= t->numbers[row].size()) return false;
-    auto& cell = t->numbers[row][index];
+    auto* cell = t->numeric_cell(row,col);
+    if (!cell) return false;
     if (read) {
         auto* dest = variable(a[4]);
-        return dest && assign(*dest, cell, op);
+        return dest && assign(*dest, *cell, op);
     }
-    return assign(cell, value(a[4]), op);
+    return assign(*cell, value(a[4]), op);
+}
+
+bool World::center_text(std::string& text) {
+    std::erase(text, '\r');
+    if (text.ends_with('\n')) text.pop_back();
+    if (!text.starts_with("<C>")) return false;
+    text.erase(0,3);
+    for (size_t at = 0; (at = text.find("\n<C>",at)) != std::string::npos;)
+        text.erase(++at,3);
+    return true;
+}
+
+void World::show_message(std::string text) {
+    std::erase(text, '\r');
+    const auto end = text.find('\n');
+    if (text.starts_with('@') && end != std::string::npos && end > 1) {
+        int face;
+        auto last = text.data()+end;
+        const auto parsed = std::from_chars(text.data()+1, last, face);
+        if (parsed.ec == std::errc{} && parsed.ptr == last && face >= 0) {
+            sys[0] = face;
+            text.erase(0,end+1);
+        }
+    }
+    message = expand(std::move(text));
+    message_centered = center_text(message);
+    // Later parallel writes affect the next message, never an open one.
+    message_origin = {sys.at(1),sys.at(2)};
+    message_size = std::clamp(value(9000008),0,256);
 }
 
 std::string World::expand(std::string text) {
-    if (text.starts_with("@1\n")) text.erase(0, 3);
-    size_t pos = 0;
-    while ((pos = text.find('\\', pos)) != std::string::npos) {
-        std::string_view rest(text.data() + pos, text.size() - pos);
-        size_t prefix;
-        int base, limit;
-        if (rest.starts_with("\\s[")) { prefix = 3; base = 3000000; limit = 100000; }
-        else if (rest.starts_with("\\v[")) { prefix = 3; base = 2000000; limit = 100000; }
-        else if (rest.starts_with("\\self[")) { prefix = 6; base = 1100000; limit = 10; }
-        else if (rest.starts_with("\\cself[")) { prefix = 7; base = 1600000; limit = 100; }
-        else { ++pos; continue; }
-        const auto end = text.find(']', pos + prefix);
-        if (end == std::string::npos || end - pos - prefix > 5) { ++pos; continue; }
-        auto digits = text.substr(pos + prefix, end - pos - prefix);
-        if (digits.empty() || digits.find_first_not_of("0123456789") != std::string::npos ||
-            std::stoi(digits) >= limit) { ++pos; continue; }
-        const int address = base + std::stoi(digits);
-        std::string replacement;
-        if (auto* s = string_variable(address)) replacement = *s;
-        else if (auto* n = variable(address)) replacement = std::to_string(*n);
-        else { ++pos; continue; }
-        if (text.size() - (end - pos + 1) + replacement.size() > 65536)
-            throw std::invalid_argument("String expansion limit exceeded");
-        text.replace(pos, end - pos + 1, replacement);
-        pos += replacement.size();
+    return plain_text(expand_variables(std::move(text)));
+}
+
+std::string World::expand_variables(std::string text) {
+    if (text.find('\\') == std::string::npos) return text;
+    // Inner references resolve first. Inserted strings are data, never
+    // reparsed as new variable requests in this pass.
+    struct Reference { size_t begin; std::string_view name; };
+    std::vector<Reference> stack;
+    std::string output;
+    auto resolve = [&](std::string_view name, std::string_view args) -> std::optional<std::string> {
+        std::array<size_t,3> indices{};
+        size_t count = 0;
+        for (;;) {
+            if (count == indices.size() || args.empty()) return {};
+            const auto end = args.data() + args.size();
+            const auto [p,ec] = std::from_chars(args.data(),end,indices[count++]);
+            if (ec != std::errc{}) return {};
+            if (p == end) break;
+            if (*p != ':') return {};
+            args.remove_prefix(p-args.data()+1);
+        }
+        const auto [first,row,field] = indices;
+        if (name == "udb" || name == "cdb" || name == "sdb") {
+            auto& tables = name == "udb" ? db.user : name == "sdb" ? db.system : db.state;
+            if (first >= tables.size()) return {};
+            auto& t = tables[first];
+            if (count == 1) return t.name;
+            if (count == 2) {
+                if (auto label = db.row_name(t,row)) return std::string(*label);
+                return {};
+            }
+            if (auto* cell = t.numeric_cell(row,field)) return std::to_string(*cell);
+            if (field >= t.fields.size() || row >= t.strings.size()) return {};
+            const auto key = t.fields[field];
+            if (key >= 2000 && size_t(key-2000) < t.strings[row].size())
+                return t.strings[row][key-2000];
+            return {};
+        }
+        if (count != 1) return {};
+        if (name == "sys" && first < 1000) return std::to_string(value(9000000+int(first)));
+        int base;
+        if (name == "sysS" && first < 1000) base = 9900000;
+        else if (name == "s" && first < 100000) base = 3000000;
+        else if (name == "v" && first < 100000) base = 2000000;
+        else if (name == "self" && first < 10) base = 1100000;
+        else if (name == "cself" && first < 100) base = 1600000;
+        else return {};
+        if (auto* s = string_variable(base+int(first))) return *s;
+        if (auto* n = variable(base+int(first))) return std::to_string(*n);
+        return {};
+    };
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '[') {
+            size_t start = i;
+            while (start && ((text[start-1] >= 'a' && text[start-1] <= 'z') || text[start-1] == 'S'))
+                --start;
+            const auto name = start && text[start-1] == '\\'
+                ? std::string_view(text).substr(start,i-start) : std::string_view{};
+            if (stack.size() >= 100) throw std::invalid_argument("Variable nesting limit exceeded");
+            stack.push_back({output.size(),name});
+        } else if (text[i] == ']' && !stack.empty()) {
+            const auto [begin,name] = stack.back();
+            stack.pop_back();
+            if (!name.empty()) {
+                if (auto replacement = resolve(name,std::string_view(output).substr(begin+1))) {
+                    output.resize(begin-name.size()-1);
+                    if (output.size()+replacement->size()+text.size()-i-1 > 65536)
+                        throw std::invalid_argument("String expansion limit exceeded");
+                    output += *replacement;
+                    continue;
+                }
+            }
+        }
+        output += text[i];
     }
-    return plain_text(text);
+    return output;
 }
 } // namespace wolf

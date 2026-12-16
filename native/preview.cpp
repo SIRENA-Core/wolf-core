@@ -4,6 +4,12 @@
 #include <SDL3_ttf/SDL_ttf.h>
 #include "scene.hpp"
 #include "audio.hpp"
+#include "desktop_data.hpp"
+
+#define STBI_ONLY_JPEG
+#define STBI_NO_STDIO
+#define STB_IMAGE_IMPLEMENTATION
+#include <stb_image.h>
 
 #include <algorithm>
 #include <cmath>
@@ -38,9 +44,67 @@ auto font(float size) {
     return own<TTF_CloseFont>(TTF_OpenFont(file, size));
 }
 
-auto load_title(SDL_Renderer* renderer, const fs::path& path) {
-    auto image = own<SDL_DestroySurface>(SDL_LoadPNG(utf8(path).c_str()));
-    if (image->w > 640 || image->h > 480) throw std::runtime_error("Title exceeds viewport");
+auto render_caption(TTF_Font* face, const TitlePicture& picture) {
+    int width = std::max(1,picture.caption_width);
+    const int height = std::max(1,picture.caption_height);
+    std::vector<int> widths;
+    for (const auto& row : picture.rows_text) {
+        check(TTF_SetFontSize(face,float(row.size)));
+        int w = 0, h = 0;
+        if (!row.text.empty()) check(TTF_GetStringSize(face,row.text.data(),row.text.size(),&w,&h));
+        if (w > 16384 || int64_t(w)*h > 4*1024*1024)
+            throw std::runtime_error("Caption line exceeds texture limit");
+        const int letters = int(std::count_if(row.text.begin(),row.text.end(),
+            [](unsigned char c) { return (c & 0xc0) != 0x80; }));
+        // Approximate tracking by fitting the rendered line to its adjusted width.
+        w = std::max(0,w + std::max(letters-1,0)*row.spacing);
+        widths.push_back(w);
+        width = std::max(width,w+row.x);
+    }
+    if (width > 8192 || height > 8192 || int64_t(width)*height > 2*1024*1024)
+        throw std::runtime_error("Caption exceeds texture limit");
+    auto surface = own<SDL_DestroySurface>(SDL_CreateSurface(width,height,SDL_PIXELFORMAT_RGBA32));
+    check(SDL_ClearSurface(surface.get(),0,0,0,0));
+    for (size_t i = 0; i < widths.size(); ++i) {
+        const auto& row = picture.rows_text[i];
+        if (!widths[i] || row.text.empty()) continue;
+        check(TTF_SetFontSize(face,float(row.size)));
+        const auto render = row.smooth ? TTF_RenderText_Blended : TTF_RenderText_Solid;
+        const SDL_Color color{Uint8(row.color>>16),Uint8(row.color>>8),Uint8(row.color),255};
+        auto line = own<SDL_DestroySurface>(render(face,row.text.data(),row.text.size(),color));
+        SDL_Rect dest{row.x + (width-widths[i])*row.align/2,
+                      row.y + (row.size-line->h)/2,widths[i],line->h};
+        check(SDL_BlitSurfaceScaled(line.get(),nullptr,surface.get(),&dest,SDL_SCALEMODE_NEAREST));
+    }
+    return surface;
+}
+
+auto load_title(SDL_Renderer* renderer, const fs::path& path, bool multiply = false) {
+    auto validate = [](int w, int h) {
+        if (w <= 0 || h <= 0 || w > 4096 || h > 8192 || int64_t(w)*h > 8*1024*1024)
+            throw std::runtime_error("Picture exceeds image budget");
+    };
+    std::unique_ptr<stbi_uc,decltype(&stbi_image_free)> pixels(nullptr,stbi_image_free);
+    auto image = [&] {
+        if (path.extension() == ".png") return own<SDL_DestroySurface>(SDL_LoadPNG(utf8(path).c_str()));
+        const auto size = fs::file_size(path);
+        if (!size || size > 32*1024*1024) throw std::runtime_error("Invalid JPEG size");
+        std::vector<stbi_uc> bytes(static_cast<size_t>(size));
+        std::ifstream input(path,std::ios::binary);
+        int w, h, components;
+        if (!input.read(reinterpret_cast<char*>(bytes.data()),std::streamsize(size)) ||
+            !stbi_info_from_memory(bytes.data(),int(size),&w,&h,&components))
+            throw std::runtime_error("Invalid JPEG header");
+        validate(w,h);
+        pixels.reset(stbi_load_from_memory(bytes.data(),int(size),&w,&h,&components,4));
+        if (!pixels) throw std::runtime_error("Invalid JPEG data");
+        return own<SDL_DestroySurface>(SDL_CreateSurfaceFrom(w,h,SDL_PIXELFORMAT_RGBA32,pixels.get(),w*4));
+    }();
+    validate(image->w,image->h);
+    if (multiply) {
+        image = own<SDL_DestroySurface>(SDL_ConvertSurface(image.get(),SDL_PIXELFORMAT_RGBA32));
+        check(SDL_PremultiplySurfaceAlpha(image.get(),false));
+    }
     auto texture = own<SDL_DestroyTexture>(SDL_CreateTextureFromSurface(renderer, image.get()));
     check(SDL_SetTextureScaleMode(texture.get(), SDL_SCALEMODE_NEAREST));
     return texture;
@@ -53,13 +117,20 @@ class Preview {
     decltype(font(16)) normal = font(17), small = font(15), heading = font(23);
     std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)> image;
     std::optional<Branch> branch;
+    std::optional<World> opening;
+    std::unique_ptr<World> menu;
+    uint64_t chosen_at = 0;
+    std::map<std::string, decltype(image)> layers;
     std::optional<Scene> scene;
     Audio audio;
-    bool quest_preview = false;
+    bool quest_preview = false, static_test = false;
     decltype(font(16)) caption = font(24);
-    uint64_t now = 0;
-    size_t selected = 0, position = 0;
+    decltype(font(16)) picture_font = font(16);
+    uint64_t now = 0, title_start = 0;
+    size_t title_sound = 0;
+    size_t selected = title.selection, position = 0;
     std::string hover;
+    bool title_redraw = false;
     bool exploring() const { return scene && position >= branch->messages.size(); }
 
     void color(SDL_Color c) {
@@ -95,13 +166,193 @@ class Preview {
         auto& sounds = scene->world.sounds;
         for (const auto& effect : sounds) {
             try {
-                audio.play(data, effect);
+                if (scene->world.continuous()) audio.play_stream(data, effect);
+                else audio.play(data, effect);
             } catch (const std::exception& ex) {
                 SDL_Log("Sound playback failed: %s", ex.what());
             }
         }
         sounds.clear();
     }
+    void restart_title(World& vm) {
+        auto next = std::move(vm).restart_title();
+        if (next.choices.size() > 6) throw std::runtime_error("Too many choices for preview");
+        image = load_title(renderer, next.image);
+        title = std::move(next);
+        selected = title.selection;
+        back();
+        title_redraw = true;
+    }
+    void advance_opening(int key = 0) {
+        opening->advance_title(int((now - chosen_at)*60/1000), key);
+        if (opening->title_requested) return restart_title(*opening);
+        for (const auto& cue : opening->sounds) audio.play_stream(data, cue);
+        opening->sounds.clear();
+        if (opening->on_map()) {
+            opening->attach_clock(now);
+            scene.emplace(renderer, std::move(*opening));
+            opening.reset();
+            return;
+        }
+        if (!opening->talking() && !opening->unsupported && !opening->quit_requested) {
+            opening.reset();
+            branch.reset();
+        }
+    }
+
+    void draw_layers(const World& vm) {
+        if (!vm.on_map()) fill(viewport, {0,0,0,255});
+        const SDL_Rect area{int(viewport.x), int(viewport.y), int(viewport.w), int(viewport.h)};
+        check(SDL_SetRenderClipRect(renderer, &area));
+        const float sx = viewport.w / title.startup.width;
+        const float sy = viewport.h / title.startup.height;
+        const auto tone = vm.on_map() ? std::array<int,3>{100,100,100} : vm.title_tone();
+        for (const auto& p : vm.layers()) {
+            const auto opacity = Uint8(p.alpha(vm.title_frame()));
+            if (!opacity || p.scale <= 0 || p.scale_y <= 0 || p.empty_shape()) continue;
+            decltype(image) label{nullptr,SDL_DestroyTexture};
+            SDL_Texture* texture;
+            if (!p.file.empty() && p.window_width > 0 && p.file.front() == '<') {
+                const auto proc = parse_procedural_window(p.file);
+                if (proc.kind == ProceduralWindow::Kind::none) continue;
+                const auto key = "proc:" + p.file + ":" + std::to_string(p.window_width) + "x" +
+                                 std::to_string(p.window_height);
+                if (!layers.contains(key)) {
+                    if (layers.size() >= 16) layers.clear();
+                    auto surf = own<SDL_DestroySurface>(
+                        SDL_CreateSurface(p.window_width, p.window_height, SDL_PIXELFORMAT_RGBA32));
+                    auto* dst = static_cast<uint8_t*>(surf->pixels);
+                    for (int y = 0; y < p.window_height; ++y) {
+                        auto* row = dst + size_t(y) * surf->pitch;
+                        for (int x = 0; x < p.window_width; ++x) {
+                            if (proc.kind == ProceduralWindow::Kind::frame) {
+                                const bool border = x == 0 || y == 0 ||
+                                                    x == p.window_width - 1 || y == p.window_height - 1;
+                                row[x * 4 + 0] = row[x * 4 + 1] = row[x * 4 + 2] = 255;
+                                row[x * 4 + 3] = border ? 255 : 0;
+                            } else if (proc.kind == ProceduralWindow::Kind::line) {
+                                bool on = true;
+                                if (p.window_width > 1 && p.window_height > 1) {
+                                    const int expect = int(int64_t(x) * (p.window_height - 1) / (p.window_width - 1));
+                                    on = std::abs(y - expect) <= 1;
+                                }
+                                row[x * 4 + 0] = row[x * 4 + 1] = row[x * 4 + 2] = 255;
+                                row[x * 4 + 3] = on ? 255 : 0;
+                            } else if (proc.kind == ProceduralWindow::Kind::circle ||
+                                       proc.kind == ProceduralWindow::Kind::circle_frame) {
+                                const float rx = std::max(0.5f, float(p.window_width) * 0.5f);
+                                const float ry = std::max(0.5f, float(p.window_height) * 0.5f);
+                                const float dx = (float(x) + 0.5f - rx) / rx;
+                                const float dy = (float(y) + 0.5f - ry) / ry;
+                                const float r2 = dx * dx + dy * dy;
+                                const bool inside = r2 <= 1.0f &&
+                                    (proc.kind == ProceduralWindow::Kind::circle ||
+                                     r2 >= std::pow(1.0f - 1.5f / std::min(rx, ry), 2.0f));
+                                row[x * 4 + 0] = row[x * 4 + 1] = row[x * 4 + 2] = 255;
+                                row[x * 4 + 3] = inside ? 255 : 0;
+                            } else if (proc.kind == ProceduralWindow::Kind::tri_up ||
+                                       proc.kind == ProceduralWindow::Kind::tri_down ||
+                                       proc.kind == ProceduralWindow::Kind::tri_left ||
+                                       proc.kind == ProceduralWindow::Kind::tri_right) {
+                                const float nx = (float(x) + 0.5f) / float(p.window_width);
+                                const float ny = (float(y) + 0.5f) / float(p.window_height);
+                                const bool inside =
+                                    proc.kind == ProceduralWindow::Kind::tri_right ? std::abs(ny - 0.5f) <= 0.5f * (1.0f - nx)
+                                  : proc.kind == ProceduralWindow::Kind::tri_left  ? std::abs(ny - 0.5f) <= 0.5f * nx
+                                  : proc.kind == ProceduralWindow::Kind::tri_up    ? std::abs(nx - 0.5f) <= 0.5f * ny
+                                                                                   : std::abs(nx - 0.5f) <= 0.5f * (1.0f - ny);
+                                row[x * 4 + 0] = row[x * 4 + 1] = row[x * 4 + 2] = 255;
+                                row[x * 4 + 3] = inside ? 255 : 0;
+                            } else if (proc.kind == ProceduralWindow::Kind::grad_x ||
+                                       proc.kind == ProceduralWindow::Kind::grad_y) {
+                                const bool horiz = proc.kind == ProceduralWindow::Kind::grad_x;
+                                const int pos = horiz ? x : y;
+                                const int len = horiz ? p.window_width : p.window_height;
+                                for (int c = 0; c < 3; ++c)
+                                    row[x * 4 + c] = uint8_t(int(proc.start_rgb[c]) -
+                                        (int(proc.start_rgb[c]) - int(proc.end_rgb[c])) * pos / len);
+                                row[x * 4 + 3] = 255;
+                            } else {
+                                for (int c = 0; c < 3; ++c) row[x * 4 + c] = proc.start_rgb[c];
+                                row[x * 4 + 3] = 255;
+                            }
+                        }
+                    }
+                    auto tex = own<SDL_DestroyTexture>(SDL_CreateTextureFromSurface(renderer, surf.get()));
+                    check(SDL_SetTextureScaleMode(tex.get(), SDL_SCALEMODE_NEAREST));
+                    layers.emplace(key, std::move(tex));
+                }
+                texture = layers.at(key).get();
+            } else if (!p.file.empty()) {
+                const bool multiply = p.blend == 3;
+                const auto key = (multiply ? "mul:" : "rgb:") + p.file;
+                if (!layers.contains(key)) {
+                    if (layers.size() >= 16) layers.clear();
+                    layers.emplace(key, load_title(renderer, picture_asset(data, p.file),multiply));
+                }
+                texture = layers.at(key).get();
+            } else {
+                if (p.text.empty()) continue;
+                auto glyphs = render_caption(picture_font.get(),p);
+                label = own<SDL_DestroyTexture>(SDL_CreateTextureFromSurface(renderer, glyphs.get()));
+                texture = label.get();
+            }
+            const int w = p.window_width ? p.window_width : texture->w / p.columns;
+            const int h = p.window_height ? p.window_height : texture->h / p.rows;
+            if (!w || !h) continue;
+            SDL_FRect src{float(((p.pattern-1)%p.columns)*w),
+                          float(((p.pattern-1)/p.columns%p.rows)*h),float(w),float(h)};
+            const auto offset = p.linked ? vm.camera_origin() : Point{};
+            SDL_FRect dest{viewport.x + sx*(p.x + p.offset_x - offset.x),
+                           viewport.y + sy*(p.y + p.offset_y - offset.y),
+                           sx*w*p.scale/100.f, sy*h*p.scale_y/100.f};
+            if (p.anchor == 1) { dest.x -= dest.w/2; dest.y -= dest.h/2; }
+            if (p.anchor == 2 || p.anchor == 4) dest.y -= dest.h;
+            if (p.anchor == 3 || p.anchor == 4) dest.x -= dest.w;
+            auto mod = [&](int i){ return Uint8(std::min(255,p.tone[i]*tone[i]*(p.blend == 3 ? opacity : 255)/10000)); };
+            check(SDL_SetTextureColorMod(texture,mod(0),mod(1),mod(2)));
+            check(SDL_SetTextureAlphaMod(texture,opacity));
+            check(SDL_SetTextureBlendMode(texture,p.blend == 1 ? SDL_BLENDMODE_ADD :
+                                           p.blend == 3 ? SDL_BLENDMODE_MUL : SDL_BLENDMODE_BLEND));
+            if (p.window_width && !p.file.starts_with('<')) {
+                const WindowAxis horizontal(texture->w,w), vertical(texture->h,h);
+                if (horizontal.border > 0 && vertical.border > 0) {
+                    const float bx = float(horizontal.border), by = float(vertical.border);
+                    check(SDL_RenderTexture9Grid(renderer,texture,nullptr,bx,bx,by,by,
+                                                 sx*p.scale/100.f,&dest));
+                } else {
+                    check(SDL_RenderTexture(renderer, texture, nullptr, &dest));
+                }
+                continue;
+            }
+            if (p.outline) {
+                check(SDL_SetTextureColorMod(texture,0,0,0));
+                for (int dx : {-1,0,1}) for (int dy : {-1,0,1}) {
+                    if (!dx && !dy) continue;
+                    auto edge = dest;
+                    edge.x += dx*sx;
+                    edge.y += dy*sy;
+                    check(SDL_RenderTexture(renderer,texture,&src,&edge));
+                }
+                check(SDL_SetTextureColorMod(texture,mod(0),mod(1),mod(2)));
+            }
+            if (p.angle)
+                check(SDL_RenderTextureRotated(renderer,texture,&src,&dest,p.angle/10.0,nullptr,SDL_FLIP_NONE));
+            else check(SDL_RenderTexture(renderer, texture, &src, &dest));
+        }
+        if (!vm.on_map()) {
+            const auto pulse = vm.effects.screen_flash();
+            if (pulse[3]) {
+                SDL_BlendMode previous;
+                check(SDL_GetRenderDrawBlendMode(renderer, &previous));
+                check(SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND));
+                fill(viewport,{Uint8(pulse[0]),Uint8(pulse[1]),Uint8(pulse[2]),Uint8(pulse[3])});
+                check(SDL_SetRenderDrawBlendMode(renderer, previous));
+            }
+        }
+        check(SDL_SetRenderClipRect(renderer, nullptr));
+    }
+
     void draw_pictures() {
         if (scene->world.pictures.empty()) return;
         SDL_Rect area{int(viewport.x), int(viewport.y), int(viewport.w), int(viewport.h)};
@@ -139,9 +390,13 @@ class Preview {
                 button(menu_button(i - start), world.options[i].label, i == world.selection);
             return;
         }
+        if (world.awaiting_key()) {
+            text(718, 166, "等待按键输入", ink, normal.get());
+            return;
+        }
         if (world.waiting()) {
             text(718, 166, "事件播放中", ink, normal.get());
-            text(718, 206, "Esc / X    结束事件", muted, small.get());
+            if (!world.continuous()) text(718, 206, "Esc / X    结束事件", muted, small.get());
             return;
         }
         if (!world.message.empty()) {
@@ -152,7 +407,7 @@ class Preview {
         } else {
             text(718, 161, "方向键 / WASD    行走\nEnter / Z    面向角色交谈\nTab    切换全图\nEsc / X    返回标题",
                  ink, normal.get(), 276);
-            text(718, 273, "Ctrl + 单击    调试定位", muted, small.get());
+            if (quest_preview || static_test) text(718, 273, "Ctrl + 单击    调试定位", muted, small.get());
             text(718, 319, "位置    " + std::to_string(world.player.x) + ", " +
                  std::to_string(world.player.y), gold, normal.get());
             text(718, 360, "地图    " + std::to_string(m.width) + " × " +
@@ -165,26 +420,43 @@ class Preview {
     }
 
 public:
-    Preview(SDL_Renderer* r, fs::path root)
-        : renderer(r), data(std::move(root)), title(read_title(data)),
+    bool quit_requested() const {
+        return (opening && opening->quit_requested) || (scene && scene->world.quit_requested);
+    }
+    Preview(SDL_Renderer* r, fs::path root, const fs::path& saves)
+        : renderer(r), data(std::move(root)), title(read_title(data,saves)),
           image(load_title(renderer, title.image)) {
         if (title.choices.size() > 6) throw std::runtime_error("Too many choices for preview");
         TTF_SetFontWrapAlignment(caption.get(), TTF_HORIZONTAL_ALIGN_CENTER);
     }
 
     void draw() {
+        title_redraw = false;
         color(bg);
         check(SDL_RenderClear(renderer));
         text(28, 21, "WOLF", mint, heading.get());
         text(126, 27, scene ? "地图预览    /    " + scene->world.place.name :
-             "标题事件预览    /    TitleMap.mps", ink, normal.get());
+             "标题事件预览    /    " + title.startup.map, ink, normal.get());
         text(775, 29, quest_preview ? "任务调试    /    10 级开局 · 只读" :
              "C++   /   SDL3    ·    只读", quest_preview ? gold : muted, small.get());
         fill(viewport, {8, 14, 20, 255});
         fill({692, 78, 330, 480}, panel);
         if (scene) {
             scene->draw(viewport, now);
+            if (!scene->world.layers().empty()) draw_layers(scene->world);
             draw_pictures();
+            const auto pulse = scene->world.effects.screen_flash();
+            if (pulse[3]) {
+                SDL_BlendMode previous;
+                check(SDL_GetRenderDrawBlendMode(renderer, &previous));
+                check(SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND));
+                fill(viewport,{Uint8(pulse[0]),Uint8(pulse[1]),Uint8(pulse[2]),Uint8(pulse[3])});
+                check(SDL_SetRenderDrawBlendMode(renderer, previous));
+            }
+        } else if (opening) {
+            draw_layers(*opening);
+        } else if (menu && !branch) {
+            draw_layers(*menu);
         } else {
             const float scale = std::floor(std::min(viewport.w / float(image->w),
                                                      viewport.h / float(image->h)));
@@ -194,6 +466,17 @@ public:
         }
         if (exploring()) {
             draw_explorer();
+        } else if (opening) {
+            text(718, 104, title.choices[selected].label, mint, heading.get());
+            text(718, 152, "事件帧 " + std::to_string(opening->title_frame()-title.menu_frame),
+                 muted, small.get());
+            if (auto issue = opening->issue()) {
+                text(718, 193, "未支持指令 " + std::to_string(issue->opcode) + "  /  " +
+                     std::to_string(issue->common_id) + " #" + std::to_string(issue->pc), gold, normal.get());
+            } else if (!opening->message.empty()) text(718, 193, opening->message, ink, normal.get(), 276);
+            else if (opening->awaiting_key()) text(718, 193, "等待按键", muted, normal.get());
+            for (size_t i = 0; i < opening->options.size(); ++i)
+                button(menu_button(i),opening->options[i].label,i == opening->selection);
         } else if (!branch) {
             text(718, 104, "选择分支", ink, heading.get());
             text(718, 145, "指令 102    /    显示选项", muted, small.get());
@@ -216,7 +499,10 @@ public:
             button(next_button, position + 1 < branch->messages.size() ? "下一句" :
                    (scene ? "进入地图" : "返回标题"), true);
         }
-        text(28, 582, exploring() && scene->world.waiting() ? "Esc   结束事件" :
+        text(28, 582, exploring() && scene->world.awaiting_key() ? "方向键   Z   X   Shift" :
+             exploring() && scene->world.continuous() && scene->world.talking() ?
+                 (scene->world.unsupported ? "Esc   返回标题" : "Z   确认") :
+             exploring() && scene->world.waiting() ? "Esc   结束事件" :
              exploring() && scene->world.talking() ?
              "↑ ↓   选择       Z   确认       Esc   结束交谈" :
              exploring() ? "方向键   行走       Z   交互       Tab   视图" :
@@ -226,16 +512,159 @@ public:
             text(425, 582, hover.empty() ? "悬停查看事件" : hover, gold, small.get());
     }
 
+    void test_startup() {
+        const auto end = uint64_t(title.menu_frame) * 1000;
+        tick((end + 59) / 60);
+        draw();
+        std::array<bool, 2> expected{};
+        for (const auto& cue : title.sounds)
+            if (cue.channel != SoundChannel::effect)
+                expected.at(size_t(cue.channel)) = !cue.file.empty();
+        if ((expected[0] || expected[1]) != audio.streaming())
+            throw std::runtime_error("Unexpected background stream state after startup");
+        std::cout << "title rendered, audio events " << title_sound << "\n";
+    }
+
+    void test_play(size_t index, std::string_view inputs) {
+        test_startup();
+        selected = index;
+        if (!advance()) throw std::runtime_error("Cannot select title branch");
+        const auto start = now;
+        int confirmed = 0;
+        for (int frame = 0; frame <= 30000; ++frame) {
+            tick(start + (frame*1000 + 59)/60);
+            const World* vm = scene ? &scene->world : opening ? &*opening : nullptr;
+            if (!vm || vm->quit_requested) throw std::runtime_error("Branch exited before play");
+            if (vm->unsupported)
+                throw std::runtime_error("Script paused at " + std::to_string(vm->unsupported));
+            if (frame % 15 == 0) draw();
+            if (scene && !vm->talking()) {
+                if (!inputs.empty()) {
+                    for (const char input : inputs) {
+                        switch (input) {
+                        case '2': key(SDLK_DOWN); break;
+                        case '4': key(SDLK_LEFT); break;
+                        case '6': key(SDLK_RIGHT); break;
+                        case '8': key(SDLK_UP); break;
+                        case 'Z': key(SDLK_Z); break;
+                        case 'X': key(SDLK_X); break;
+                        case '.': break;
+                        default: throw std::runtime_error("Unknown playback key");
+                        }
+                        tick(now + Scene::duration);
+                        draw();
+                        if (!scene) {
+                            if (!branch && !opening) {
+                                std::cout << "Returned to title, choices " << title.choices.size()
+                                          << " selection " << selected << "\n";
+                                return;
+                            }
+                            throw std::runtime_error("Playback left map");
+                        }
+                        vm = &scene->world;
+                        if (auto issue = vm->issue()) {
+                            std::cerr << "Map " << vm->place.map_id << " owner " << issue->common_id
+                                      << " pc " << issue->pc << " args";
+                            for (int arg : issue->args) std::cerr << " " << arg;
+                            std::cerr << "\n";
+                        }
+                        if (vm->unsupported || vm->quit_requested)
+                            throw std::runtime_error("Playback stopped at " + std::to_string(vm->unsupported));
+                    }
+                    std::cout << "Map " << vm->place.map_id << " player " << vm->player.x << ","
+                              << vm->player.y << " key wait " << vm->awaiting_key()
+                              << " message " << !vm->message.empty() << " layers";
+                    for (const auto& layer : vm->layers()) std::cout << " " << layer.id;
+                    std::cout << "\nstats money " << vm->money() << " saved " << vm->games_saved
+                              << " loaded " << vm->games_loaded << "\n";
+                    return;
+                }
+                const auto before = vm->player;
+                for (auto direction : {SDLK_LEFT, SDLK_DOWN, SDLK_RIGHT, SDLK_UP}) {
+                    key(direction);
+                    if (!scene->walking()) continue;
+                    tick(now + Scene::duration);
+                    draw();
+                    if (!scene || scene->walking() || vm->player == before || vm->unsupported)
+                        throw std::runtime_error("Movement failed");
+                    std::cout << "Map " << vm->place.map_id << " after " << confirmed
+                              << " confirmations, saved " << vm->games_saved << ", moved "
+                              << before.x << "," << before.y << " -> "
+                              << vm->player.x << "," << vm->player.y << "\n";
+                    return;
+                }
+                throw std::runtime_error("Cannot move in any direction");
+            }
+            if (frame % 30 == 0 && (vm->awaiting_key() || !vm->message.empty())) {
+                key(SDLK_Z);
+                ++confirmed;
+            }
+        }
+        throw std::runtime_error("Did not reach free movement");
+    }
+
+    void test_choice(size_t index, std::string_view mode) {
+        if (mode == ",play" || mode.starts_with(",play="))
+            return test_play(index, mode == ",play" ? std::string_view{} : mode.substr(6));
+        test_startup();
+        selected = index;
+        if (!advance() || !opening) throw std::runtime_error("No interactive title branch");
+        for (int frame = 0; frame <= 1500; ++frame) {
+            tick(chosen_at + (frame*1000 + 59)/60);
+            if (!opening || opening->unsupported)
+                throw std::runtime_error("Title branch ended or paused at " +
+                                         std::to_string(opening ? opening->unsupported : 0));
+            if (frame % 25 == 0) draw();
+        }
+        std::cout << "Title branch rendered for 1500 frames, key wait " << opening->awaiting_key() << "\n";
+        if (mode.empty()) return;
+        if (!opening->awaiting_key()) throw std::runtime_error("Expected script key wait");
+        key(SDLK_Z);
+        if (!scene) throw std::runtime_error("No destination scene after confirmation");
+        const auto entered = now;
+        for (int i = 0; i <= 550; ++i) {
+            tick(entered + (i*1000 + 59)/60);
+            if (!scene) throw std::runtime_error("Map ended before first dialogue");
+            if (scene->world.unsupported)
+                throw std::runtime_error("Map paused at " + std::to_string(scene->world.unsupported));
+            if (i % 10 == 0) draw();
+        }
+        if (scene->world.message.empty()) throw std::runtime_error("No map dialogue");
+        key(SDLK_Z);
+        for (int i = 550; i <= 900; ++i) {
+            tick(entered + (i*1000 + 59)/60);
+            if (!scene) throw std::runtime_error("Map ended before second dialogue");
+            if (scene->world.unsupported)
+                throw std::runtime_error("Map paused at " + std::to_string(scene->world.unsupported));
+            if (i % 10 == 0) draw();
+        }
+        if (scene->world.message.empty()) throw std::runtime_error("No second dialogue");
+        std::cout << "Map " << scene->world.place.map_id << " rendered for 900 frames with dialogue\n";
+    }
+
     void back() {
         audio.stop();
+        title_sound = 0;
+        title_start = now;
+        menu.reset();
         scene.reset();
+        opening.reset();
         branch.reset();
         position = 0;
         hover.clear();
     }
     bool advance() {
+        if (opening) { advance_opening(10); return true; }
         if (!branch) {
-            branch = preview_branch(data, title.choices.at(selected));
+            if (quest_preview || static_test) branch = preview_branch(data, title.choices.at(selected));
+            else branch.emplace();
+            if (!branch->target && !branch->quit) {
+                chosen_at = now;
+                const int elapsed = std::max(0, int((now-title_start)*60/1000)-title.menu_frame);
+                opening.emplace(World::choose_title(title, selected, elapsed, std::move(menu)));
+                advance_opening();
+                return true;
+            }
             if (branch->target) {
                 scene.emplace(renderer, data, std::move(*branch->target));
                 if (quest_preview) scene->world.enable_sample_quest();
@@ -251,24 +680,71 @@ public:
     }
     void tick(uint64_t time, bool held = false) {
         now = time;
+        if (!branch) {
+            World::update_menu(title,menu,selected,int((now-title_start)*60/1000)-title.menu_frame);
+            if (menu) {
+                for (const auto& cue : menu->sounds) audio.play_stream(data, cue);
+                menu->sounds.clear();
+            }
+            while (title_sound < title.sounds.size() &&
+                   (now - title_start)*60 >= uint64_t(title.sounds[title_sound].frame)*1000)
+                audio.play(data, title.sounds[title_sound++]);
+        }
+        audio.update(now);
+        if (opening) advance_opening();
         if (!exploring()) return;
         scene->update(now);
+        if (scene->world.title_requested) return restart_title(scene->world);
         play_sounds();
-        if (!held || scene->walking() || scene->world.talking()) return;
+        if (!held || scene->walking() || !scene->world.can_walk()) return;
         auto keys = SDL_GetKeyboardState(nullptr);
         if (keys[SDL_SCANCODE_UP] || keys[SDL_SCANCODE_W]) key(SDLK_UP);
         else if (keys[SDL_SCANCODE_LEFT] || keys[SDL_SCANCODE_A]) key(SDLK_LEFT);
         else if (keys[SDL_SCANCODE_DOWN] || keys[SDL_SCANCODE_S]) key(SDLK_DOWN);
         else if (keys[SDL_SCANCODE_RIGHT] || keys[SDL_SCANCODE_D]) key(SDLK_RIGHT);
     }
-    bool animated() const { return scene.has_value(); }
+    bool animated() const {
+        return title_redraw || scene || (opening && !opening->unsupported) || audio.streaming() ||
+               (!branch && title_sound < title.sounds.size());
+    }
     int next_frame_ms() const {
-        if (scene && (scene->walking() || scene->world.waiting() || scene->world.effects.animated()))
+        if ((opening && !opening->unsupported) || audio.streaming() || (!branch && title_sound < title.sounds.size())) return 16;
+        if (scene && (scene->walking() || scene->world.waiting() || scene->world.effects.animated() ||
+                      (scene->world.continuous() && !scene->world.unsupported)))
             return 16;
         return int(240 - now % 240);
     }
     bool key(SDL_Keycode k) {
+        if ((opening && !opening->unsupported) || (exploring() && scene->world.awaiting_key())) {
+            int code = 0;
+            if (k == SDLK_UP || k == SDLK_W) code = 8;
+            if (k == SDLK_DOWN || k == SDLK_S) code = 2;
+            if (k == SDLK_LEFT || k == SDLK_A) code = 4;
+            if (k == SDLK_RIGHT || k == SDLK_D) code = 6;
+            if (k == SDLK_RETURN || k == SDLK_Z || k == SDLK_SPACE) code = 10;
+            if (k == SDLK_ESCAPE || k == SDLK_X) code = 11;
+            if (k == SDLK_LSHIFT || k == SDLK_RSHIFT) code = 12;
+            if (opening) {
+                advance_opening(code);
+                return !(opening && opening->quit_requested);
+            }
+            scene->world.press(code);
+            play_sounds();
+            return true;
+        }
         if (k == SDLK_ESCAPE || k == SDLK_X) {
+            if (exploring() && scene->world.continuous()) {
+                if (scene->world.unsupported) back();
+                else if (!scene->world.options.empty()) {
+                    scene->world.cancel_choice();
+                    play_sounds();
+                } else if (!scene->world.talking()) {
+                    scene->world.feed_key(11);
+                    scene->update(now);
+                    play_sounds();
+                }
+                return true;
+            }
             if (exploring() && scene->world.talking()) {
                 scene->world.dismiss();
                 audio.stop();
@@ -332,7 +808,7 @@ public:
             hover.clear();
             if (SDL_PointInRectFloat(&p, &viewport)) {
                 auto cell = scene->screen_cell(p.x - viewport.x, p.y - viewport.y);
-                if (click && control && exploring() && !scene->walking() &&
+                if ((quest_preview || static_test) && click && control && exploring() && !scene->walking() &&
                     !scene->world.talking() && scene->world.can_stand(cell)) {
                     scene->reposition(cell);
                     return true;
@@ -458,6 +934,7 @@ public:
     }
 
     void smoke_test() {
+        static_test = true; // Historical scene fixtures are isolated from normal startup.
         auto require = [](bool ok, std::source_location where = std::source_location::current()) {
             if (!ok) throw std::runtime_error("Sample test failed at line " + std::to_string(where.line()));
         };
@@ -713,19 +1190,31 @@ public:
         require(scene->world.active_page(scene->world.place.map.events.at(12))->chip == 863);
         key(SDLK_ESCAPE);
         require(!branch && key(SDLK_DOWN) && key(SDLK_Z) && branch && branch->common_call);
+        tick(now + 500);
         draw();
-        require(key(SDLK_ESCAPE) && key(SDLK_DOWN) && !key(SDLK_SPACE));
+        require(key(SDLK_ESCAPE));
+        tick(now + 1000);
+        require(!branch && key(SDLK_DOWN) && !key(SDLK_SPACE));
     }
 };
 
-void run(const fs::path& game, bool test, bool quest) {
+void run(const fs::path& game, bool test, bool quest, bool startup, int choice, std::string_view choice_mode) {
     auto window = own<SDL_DestroyWindow>(SDL_CreateWindow("WOLF  /  地图预览", 1050, 628,
                                                         test ? SDL_WINDOW_HIDDEN : 0));
     const char* driver = SDL_getenv("SDL_RENDER_DRIVER");
     auto renderer = own<SDL_DestroyRenderer>(SDL_CreateRenderer(window.get(),
                                                test && !driver ? "software" : nullptr));
-    Preview preview(renderer.get(), game / "Data");
+    DesktopData assets(game);
+    fs::path saves;
+    if (!test && !quest) {
+        auto base = own<SDL_free>(SDL_GetPrefPath("wolf-core","player"));
+        const std::string_view root(base.get());
+        saves = game_save_dir(fs::path(std::u8string(root.begin(),root.end())) / "saves",game);
+    }
+    Preview preview(renderer.get(), assets.path(), saves);
     if (quest) preview.enable_quest_preview();
+    if (choice >= 0) return preview.test_choice(size_t(choice), choice_mode);
+    if (startup) return preview.test_startup();
     if (test) {
         preview.smoke_test();
         preview.quest_test();
@@ -739,6 +1228,7 @@ void run(const fs::path& game, bool test, bool quest) {
     while (running) {
         preview.tick(SDL_GetTicks(), true);
         redraw |= preview.animated();
+        if (preview.quit_requested()) break;
         if (redraw) {
             preview.draw();
             check(SDL_RenderPresent(renderer.get()));
@@ -778,12 +1268,23 @@ int main(int argc, char** argv)
     SDL_SetMainReady();
     try {
         const auto mode = argc == 3 ? wolf::utf8(argv[2]) : "";
-        if (argc < 2 || argc > 3 || (argc == 3 && mode != "--smoke-test" && mode != "--quest-preview"))
-            throw std::runtime_error("Usage: wolf-preview GAME [--smoke-test | --quest-preview]");
-        if (mode == "--smoke-test") check(SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "dummy", SDL_HINT_OVERRIDE));
+        int choice = -1;
+        std::string suffix;
+        if (mode.starts_with("--choice-test=")) {
+            size_t consumed = 0;
+            choice = std::stoi(mode.substr(14), &consumed);
+            suffix = mode.substr(14 + consumed);
+            if (!suffix.empty() && suffix != ",confirm" && suffix != ",play" &&
+                (!suffix.starts_with(",play=") || suffix.size() <= 6 || suffix.size() > 1030))
+                throw std::runtime_error("Invalid choice test");
+        }
+        if (argc < 2 || argc > 3 || (argc == 3 && choice < 0 && mode != "--smoke-test" && mode != "--quest-preview" && mode != "--startup-test"))
+            throw std::runtime_error("Usage: wolf-preview GAME [--smoke-test | --startup-test | --choice-test=N[,confirm|,play[=KEYS]] | --quest-preview]");
+        const bool test = choice >= 0 || mode == "--smoke-test" || mode == "--startup-test";
+        if (test) check(SDL_SetHintWithPriority(SDL_HINT_AUDIO_DRIVER, "dummy", SDL_HINT_OVERRIDE));
         check(SDL_Init(SDL_INIT_VIDEO));
         check(TTF_Init());
-        run(argv[1], mode == "--smoke-test", mode == "--quest-preview");
+        run(argv[1], test, mode == "--quest-preview", mode == "--startup-test", choice, suffix);
     } catch (const std::exception& ex) {
         std::cerr << ex.what() << '\n';
         status = 1;

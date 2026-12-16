@@ -1,4 +1,6 @@
-#include "wolf.hpp"
+#include "world.hpp"
+#include <sstream>
+#include "desktop_data.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <iostream>
@@ -45,6 +47,111 @@ json inspect_runtime(const fs::path& data) {
             {"system_tables", db.system.size()},
             {"common_events", db.common.size()}, {"common_commands", count},
             {"opcodes", opcodes}};
+}
+
+json inspect_startup(const fs::path& data) {
+    const auto title = read_title(data);
+    auto report = inspect_runtime(data);
+    report["map"] = title.startup.map;
+    report["position"] = {title.startup.x, title.startup.y};
+    report["resolution"] = {title.startup.width, title.startup.height};
+    report["menu_frame"] = title.menu_frame;
+    report["selection"] = title.selection;
+    report["choice_position"] = {title.menu_x,title.menu_y};
+    report["deferred"] = title.deferred;
+    report["parallel_issues"] = json::array();
+    for (const auto& issue : title.parallel_issues)
+        report["parallel_issues"].push_back({{"common",issue.common_id},{"pc",issue.pc},
+                                             {"opcode",issue.opcode},{"args",issue.args}});
+    report["fog"] = title.fog.file;
+    for (const auto& sound : title.sounds)
+        report["audio"].push_back({{"file",sound.file},{"frame",sound.frame},
+                                    {"channel",int(sound.channel)},{"volume",sound.volume},
+                                    {"pitch",sound.pitch}});
+    for (const auto& choice : title.choices)
+        report["choices"].push_back({{"text",choice.label},{"rgb",choice.color}});
+    return report;
+}
+
+json inspect_choice(const fs::path& data, const std::string& request) {
+    const auto title = read_title(data);
+    std::istringstream input(request);
+    size_t index;
+    if (!(input >> index)) throw std::runtime_error("Missing choice index");
+    auto vm = World::choose_title(title, index);
+    json out = {{"frames",json::array()}, {"sounds",json::array()}};
+    int elapsed = 0;
+    for (;;) {
+        int key = 0;
+        if (!input.eof() && input.peek() == ':') {
+            input.get();
+            if (!(input >> key) || key < 1 || key > 12 || key == 5)
+                throw std::runtime_error("Invalid WOLF key code");
+        }
+        vm.advance_title(elapsed, key);
+        json ids = json::array(), alpha = json::array();
+        for (auto& p : vm.layers()) {
+            ids.push_back(p.id);
+            alpha.push_back(p.alpha(vm.title_frame()));
+            if (!p.file.empty() && p.file.front() != '<') picture_asset(data, p.file);
+        }
+        for (const auto& cue : vm.sounds) {
+            if (!cue.file.empty()) audio_asset(data, cue.file);
+            out["sounds"].push_back({cue.frame-title.menu_frame,int(cue.channel),cue.file.empty(),cue.fade});
+        }
+        vm.sounds.clear();
+        const auto half = vm.player_half();
+        out["frames"].push_back({{"frame",vm.title_frame()-title.menu_frame},{"ids",ids},
+                                  {"player_half",{half.x,half.y}},{"direction",int(vm.facing)},
+                                  {"centered",vm.message_centered},{"face",vm.face_id()},
+                                  {"tone",vm.effects.screen_tone()},{"map",vm.place.map_id},
+                                  {"has_hero",!vm.hero.empty()},{"player_opacity",vm.player_opacity()},{"talking",vm.talking()},
+                                  {"party_hidden",vm.party_hidden},{"saved",vm.games_saved},{"loaded",vm.games_loaded},
+                                  {"jump",vm.jump_height()},{"moving",vm.player_moving()},
+                                  {"message",!vm.message.empty()},
+                                  {"alpha",alpha},{"key_wait",vm.awaiting_key()},
+                                  {"waiting",vm.waiting()},{"event",vm.current_event()}});
+        if (!vm.message.empty())
+            out["frames"].back()["text_origin"] = {vm.message_origin.x, vm.message_origin.y, vm.message_size};
+        for (const auto& layer : vm.layers()) {
+            if (layer.window_width)
+                out["frames"].back()["windows"][std::to_string(layer.id)] =
+                    {layer.x,layer.y,layer.window_width,layer.window_height};
+        }
+        for (const auto& e : vm.place.map.events) {
+            if (!vm.routed(e.id)) continue;
+            const auto* page = vm.active_page(e);
+            if (!page) continue;
+            const auto pose = vm.event_pose(e,*page);
+            out["frames"].back()["actors"][std::to_string(e.id)] = {
+                {"direction",pose.direction},{"half",{pose.half.x,pose.half.y}},
+                {"pixels",{pose.pixels.x,pose.pixels.y}},{"opacity",pose.opacity}};
+        }
+        if (vm.unsupported || !vm.talking() || input.eof()) break;
+        int next;
+        if (input.get() != ',' || !(input >> next) || next <= elapsed || next > 36000 ||
+            out["frames"].size() >= 128) throw std::runtime_error("Invalid choice frame");
+        elapsed = next;
+    }
+    out["unsupported"] = vm.unsupported;
+    out["quit"] = vm.quit_requested;
+    out["return_title"] = vm.title_requested;
+    out["parallel_issues"] = json::array();
+    for (const auto& issue : vm.parallel_issues)
+        out["parallel_issues"].push_back({{"common",issue.common_id},{"pc",issue.pc},
+                                           {"opcode",issue.opcode},{"args",issue.args}});
+    if (const auto issue = vm.issue()) {
+        out["issue"] = {{"owner",issue->common_id},{"pc",issue->pc},{"args",issue->args}};
+    }
+    if (vm.on_map()) {
+        const auto& dest = vm.place;
+        out["destination"] = {{"id",dest.map_id},{"x",vm.player.x},{"y",vm.player.y},
+            {"size",{dest.map.width,dest.map.height}},{"tileset",dest.map.tileset},
+            {"events",dest.map.events.size()},{"slots",vm.set.slots},{"tile_size",vm.config.tile_size}};
+        for (const auto tile : dest.map.tiles) vm.set.properties(tile);
+        out["destination"]["tiles_checked"] = dest.map.tiles.size();
+    }
+    return out;
 }
 
 json inspect_title(const fs::path& data) {
@@ -109,9 +216,14 @@ int main(int argc, char** argv)
 #endif
 try {
     auto option = argc == 3 ? wolf::utf8(argv[2]) : "";
+    if (option.starts_with("--choice=")) {
+        wolf::DesktopData assets(argv[1]);
+        std::cout << wolf::inspect_choice(assets.path(), option.substr(9)).dump() << '\n';
+        return 0;
+    }
     if (argc < 2 || argc > 3 || (argc == 3 && option != "--events" && option != "--title" &&
-                                 option != "--runtime" && option != "--archive"))
-        throw std::runtime_error("Usage: wolf-probe GAME [--events|--title|--runtime|--archive]");
+                                 option != "--runtime" && option != "--startup" && option != "--archive"))
+        throw std::runtime_error("Usage: wolf-probe GAME [--events|--title|--startup|--choice=INDEX[,FRAME[:KEY]...]|--runtime|--archive]");
     const fs::path game(argv[1]);
     const auto archive_path = fs::is_regular_file(game) ? game : game / "Data.wolf";
     if (option == "--archive") {
@@ -119,8 +231,11 @@ try {
         return 0;
     }
     const auto data = game / "Data";
-    if (option == "--title" || option == "--runtime") {
-        auto report = option == "--title" ? wolf::inspect_title(data) : wolf::inspect_runtime(data);
+    if (option == "--title" || option == "--runtime" || option == "--startup") {
+        wolf::DesktopData assets(game);
+        auto report = option == "--title" ? wolf::inspect_title(assets.path()) :
+                      option == "--startup" ? wolf::inspect_startup(assets.path()) :
+                                              wolf::inspect_runtime(assets.path());
         std::cout << report.dump() << '\n';
         return 0;
     }

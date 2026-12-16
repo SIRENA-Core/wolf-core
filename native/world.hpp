@@ -10,11 +10,6 @@ struct Point {
     bool operator==(const Point&) const = default;
 };
 
-struct Sound {
-    std::string file;
-    int volume, pitch, pan;
-};
-
 struct TextPicture {
     std::string text;
     Point position;
@@ -25,32 +20,52 @@ struct Effects {
         uint64_t start = 0, length = 0;
         float progress(uint64_t now) const;
     };
-    Animation zoom, shake, flash, vibration;
+    Animation zoom, shake, flash, vibration, tone_change;
+    Animation screen_pulse;
+    std::array<int,3> pulse_color{};
+    std::array<int,4> screen_flash() const;
+    std::array<int,3> tone_from{100,100,100}, tone_to{100,100,100};
+    std::array<int,3> screen_tone() const;
     float from = 1, to = 1;
     Point center{160, 120}, displacement{};
-    uint32_t flashing = 0, vibrating = 0;
+    static constexpr int64_t player = -2;
+    int64_t flashing = 0, vibrating = 0;
     std::array<int, 3> tint{};
     int interval = 1;
     uint64_t now = 0;
     float scale() const;
     Point offset() const;
-    Point offset(uint32_t event) const;
+    Point offset(int64_t actor) const;
     bool animated() const;
 };
 
 struct World {
     fs::path data;
+    fs::path save_dir;
+    unsigned games_saved = 0, games_loaded = 0;
     Destination place;
     TileSet set;
     GameData db;
+    Startup config{};
     std::string hero;
     std::vector<std::string> followers;
     Point player;
     Facing facing = Facing::down;
     std::string speaker;
     std::string message;
+    Point message_origin{-1,-1};
+    int message_size = 0;
+    bool message_centered = false;
+    int face_id() const { return sys.contains(0) ? sys.at(0) : 0; }
     std::vector<Choice> options;
+    std::optional<Choice> cancel_option;
+    int cancel_mode = 1;
     size_t selection = 0;
+    void cancel_choice();
+    bool quit_requested = false;
+    bool title_requested = false;
+    bool stopped() const { return quit_requested || title_requested; }
+    Title restart_title() &&;
     uint32_t unsupported = 0;
     std::vector<Sound> sounds;
     std::map<int, TextPicture> pictures;
@@ -64,21 +79,84 @@ struct World {
     bool can_move(Point from, Facing dir) const;
     bool can_stand(Point p) const;
     bool step(Facing dir);
+    static constexpr uint64_t step_ms = 160;
+    bool player_moving() const;
+    struct ActorPose {
+        Point half, pixels;
+        int direction, pattern, opacity;
+        bool above;
+        const std::string& graphic;
+        int chip = -1;
+        bool airborne = false;
+    };
+    std::optional<ActorPose> visible_event(const Event& event) const;
+    ActorPose event_pose(const Event& event, const Page* page) const;
+    ActorPose event_pose(const Event& event, const Page& page) const { return event_pose(event,&page); }
+    bool routed(uint32_t id) const { return event_motion.contains(id); }
+    bool erased(uint32_t id) const { return erased_events.contains(id); }
+    Point player_half() const { return {2*player.x + motion.remainder.x, 2*player.y + motion.remainder.y}; }
+    int player_pattern(int fallback) const;
+    int player_opacity() const { return motion.opacity; }
+    bool can_walk() const { return !stopped() && (!talking() || movement_allowed); }
+    Point player_pixels() const;
+    int jump_height() const;
+    bool above_tiles = false;
+    bool party_hidden = false;
     void arrive(Point from);
     void interact();
     void dismiss();
     void update(uint64_t milliseconds);
-    bool waiting() const { return wake != 0; }
+    bool waiting() const { return wake != 0 || awaiting_key(); }
+    bool awaiting_key() const { return key_wait.has_value(); }
+    bool accepts_auto_confirm() const {
+        return !unsupported && options.empty() &&
+               (!message.empty() || (key_wait && key_control[10] < 2 &&
+                                    (key_wait->mask == 0x90 || key_wait->mask == 0xb0)));
+    }
+    void press(int key); // WOLF keypad directions, confirm 10, cancel 11, sub 12
+    void feed_key(int key); // pulse a key for parallel 123 polling on the next frame
     bool talking() const { return !frames.empty(); }
     bool shopping() const { return shop_result >= 0; }
-    int money() const { return db.state.at(6).numbers.at(0).at(0); }
+    int money() const {
+        if (db.state.size() <= 6 || db.state[6].numbers.empty() || db.state[6].numbers[0].empty()) return 0;
+        return db.state[6].numbers[0][0];
+    }
+    bool on_map() const { return !title_scene && place.map.width != 0; }
+    bool continuous() const { return choice_frame >= 0; }
+    Point camera_origin(Point player_pixels, int width, int height) const;
+    Point camera_origin() const;
+    uint32_t current_event() const { return event_id; }
+    void attach_clock(uint64_t now) { host_epoch = now; epoch_frame = title_frame(); }
+    // Evaluate the startup page without loading map textures or assuming a party schema.
+    static Title title_event(const Event& event, const std::vector<Table>& system,
+                             std::vector<Common> common = {}, std::vector<Event> siblings = {});
+    static void update_menu(const Title& title, std::unique_ptr<World>& menu,
+                            size_t index, int elapsed);
+    static World choose_title(const Title& title, size_t index, int menu_elapsed = 0,
+                              std::unique_ptr<World> menu = {});
+    void advance_title(int elapsed, int key = 0);
+    int title_frame() const { return int(clock / 1000); }
+    const auto& layers() const { return startup_pictures; }
+    bool fog_enabled() const { return sys.at(61) >= 0; }
+    std::array<int,3> title_tone() const {
+        return holding_black ? std::array<int,3>{} : effects.screen_tone();
+    }
+    std::vector<ScriptIssue> parallel_issues;
+    std::optional<ScriptIssue> issue() const;
+    friend Title read_title(const fs::path& data, const fs::path& saves);
 private:
+    World() : place{}, player{} {}
+    Title load_title();
+    // The title map is queryable before the first playable transfer.
+    bool title_scene = false;
+    std::map<int, int> sys{{1,-1},{2,-1},{3,-1},{4,-1},{14,1},{20,-1},{31,60},{61,-1},{65,255},
+                           {95,100},{96,100},{97,100},{98,100}};
     struct Call {
         uint32_t id = 0;
-        std::array<int, 100> values{};
-        std::array<std::string, 5> texts{};
         int result = -1, destination = -1;
     };
+    std::map<uint32_t, std::array<int, 100>> common_values;
+    std::map<uint32_t, std::array<std::string, 5>> common_strings;
     struct Frame {
         std::vector<Command> program;
         size_t pc;
@@ -86,31 +164,167 @@ private:
         std::optional<Call> call{};
         int repeats = 0; // 0 = ordinary block, -1 = unbounded loop
     };
+    struct KeyWait { int destination, mask; };
+    std::optional<KeyWait> key_wait;
+    uint32_t rng_state = 12345;
+    int random_inclusive(int a, int b);
+    int input_key = 0;
+    int queued_key = 0;
+    bool in_parallel = false;
+    bool foreground_busy = false;
+    std::optional<uint32_t> reserved_common;
+    std::vector<uint32_t> reserved_events;
+    std::array<uint8_t,13> key_control{}; // 0 normal, 1 scripted input only, 2 disabled
+    bool control_keys(const Command& cmd);
+    bool read_key(const Command& cmd);
+    bool reserve_event(const Command& cmd);
+    std::map<int, std::string> system_strings;
+    struct Parallel {
+        size_t page = 0;
+        std::vector<Frame> stack;
+        uint64_t wake = 0;
+        std::optional<KeyWait> key_wait;
+        bool failed = false;
+    };
+    struct SaveSlot {
+        std::map<int, int> numbers;
+        std::map<int, std::string> texts;
+        std::vector<uint8_t> state;
+    };
+    std::map<std::string, SaveSlot> slots;
+    std::map<uint32_t, Parallel> parallel;
+    std::map<uint32_t, Parallel> map_tasks;
+    struct ErasedEvent {
+        Effects::Animation fade;
+        Point half{}, pixels{};
+        int direction = 2, pattern = 0, opacity = 0, chip = -1;
+        bool above = false;
+        std::string graphic;
+        bool airborne = false;
+    };
+    std::map<uint32_t,ErasedEvent> erased_events;
+    bool erase_event(const Command& cmd);
+    void run_parallel(Parallel& task, uint32_t owner, std::vector<ScriptIssue>& issues,
+                      unsigned& budget);
+    bool save_variable(const Command& cmd);
+    bool read_save_db_cell(const SaveSlot& slot, int address, int* num_out, std::string* str_out) const;
+    std::string save_key(int address);
+    bool fetch_slot(const std::string& key);
+    bool store_slot(const std::string& key, SaveSlot slot);
+    bool game_save(const Command& cmd);
+    struct RouteAction {
+        uint64_t at, end;
+        int code, arg;
+        Point target;
+        int slot = -1;
+    };
+    struct Motion {
+        std::vector<RouteAction> actions;
+        size_t next = 0;
+        uint64_t end = 0;
+        Point remainder{};
+        bool through = false, fixed = false, above = false, animate = true, idle = false;
+        uint64_t idle_start = 0;
+        int speed = 3, animation_speed = 3, width = 0, opacity = 255, pattern = 1;
+        int direction = 2;
+        std::optional<std::string> graphic;
+        size_t page = 0;
+    };
+    Motion motion;
+    static Motion initial_motion(const Event& event, const Page* page);
+    std::map<uint32_t,Motion> event_motion;
+    struct Transition { int kind = -1, options = 0; } transition;
+    bool holding_black = false;
+    bool movement_allowed = false;
+    void advance_route();
+    void advance_actor(Motion& state, Event* event);
+    Point route_pixels(const Motion& state, Point half, bool hero) const;
+    int route_pattern(const Motion& state, int fallback) const;
+    int route_height(const Motion& state) const;
+    bool solid_actor(const Event& event, const Page& page) const;
+    void touch_event(Point target, std::optional<Point> from);
+    bool route_passable(Point from, Point to, std::optional<Facing> dir, const Event* self) const;
+    const Page* select_page(const Event& e, const std::array<int,10>* staged) const;
+    uint64_t routes_end() const;
+    struct Scroll {
+        Point from, to;
+        Effects::Animation movement;
+        bool follow = false;
+    };
+    std::optional<Scroll> scroll;
+    Point follow_origin(Point pixels, int width, int height) const;
+    bool scroll_camera(const Command& cmd);
+    struct TrackState {
+        bool active = false;
+        int id = -1;
+        uint64_t start = 0;
+        int pitch = 100;
+        int duration_ms = 0;
+    };
+    TrackState bgm_track{}, bgs_track{};
+    bool set_string(const Command& cmd);
+    bool variable_plus(const Command& cmd);
+    int picture_value(int id, int property) const;
+    int etc_value(int property) const;
+    int character_value(int id, int property) const;
+    bool start_route(const Command& cmd);
+    void parallel_frame(std::vector<ScriptIssue>& issues, unsigned& budget);
+    Title evaluate_title(const Event& event, const Startup& startup);
     std::map<std::pair<std::string, uint32_t>, std::array<int, 10>> locals;
     std::map<int, int> globals;
     std::map<int, std::string> strings;
     uint32_t event_id = 0;
     std::vector<Frame> frames;
+    bool sample_quest_preview = false;
     int shop_result = -1;
     bool shop_menu(int result);
     bool jump(const Command& cmd);
     uint64_t clock = 0, wake = 0; // one frame = 1000 units at 60 Hz
+    uint64_t step_end = 0;
     int* variable(int address);
     std::string* string_variable(int address);
     int value(int raw);
     bool execute(const Command& cmd);
     bool condition(const Command& cmd);
+    void resolve_title_branch(Choice& choice, int index) const;
     bool loop(const Command& cmd);
-    bool sound(const Command& cmd);
+    bool sound(const Command& cmd, const std::vector<Table>& system);
+    std::vector<TitlePicture> startup_pictures;
+    int choice_frame = -1, epoch_frame = 0;
+    uint64_t host_epoch = 0;
+    bool check_automatic = false;
+    std::map<uint32_t,size_t> automatic_pages;
+    bool start_automatic_event();
+    struct PictureChange {
+        int first, last, duration;
+        std::optional<TitlePicture> show;
+        std::optional<int> opacity;
+        std::optional<Point> position{};
+        std::optional<Point> scale{};
+        std::optional<int> pattern{}, blend{}, angle{};
+        std::optional<std::array<int,3>> tone{};
+        bool relative_pos = false;
+        bool erase = false;
+    };
+    std::multimap<int, PictureChange> picture_queue;
+    void flush_pictures();
+    bool title_picture(const Command& cmd);
     bool picture(const Command& cmd);
     bool effect(const Command& cmd);
     bool calculate(const Command& cmd);
     bool database(const Command& cmd);
+    int tile_number(int raw);
+    bool change_tile_flags(const Command& cmd);
+    bool overwrite_tiles(const Command& cmd);
     bool formation(const Command& cmd);
     bool call_common(const Command& cmd);
+    std::string expand_variables(std::string text);
     std::string expand(std::string text);
+    static bool center_text(std::string& text);
+    void show_message(std::string text);
     void finish_frame();
     void resume();
+    void run_commands(unsigned& budget, Parallel* task = nullptr);
     void trigger(const Event& event);
 };
 } // namespace wolf

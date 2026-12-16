@@ -10,9 +10,9 @@ class MapScene {
     uint64_t started = 0;
     int stride = 0;
     bool moving = false;
-    void chip(uint32_t tile, int x, int y, uint64_t time);
+    void chip(uint32_t tile, int x, int y, uint64_t time, uint8_t opacity = 255);
     void actor(const std::string& file, int direction, int pattern, int x, int y, uint8_t opacity,
-               const Event* event = nullptr);
+               std::optional<int64_t> id = {}, bool airborne = false);
 protected:
     Point camera{};
     virtual Point dimensions(const std::string& file) = 0;
@@ -21,8 +21,9 @@ protected:
     void draw_map(int view_w, int view_h, uint64_t now);
 public:
     World world;
-    static constexpr uint64_t duration = 160;
+    static constexpr uint64_t duration = World::step_ms;
     MapScene(fs::path data, Destination start) : world(std::move(data), std::move(start)) {}
+    explicit MapScene(World&& session) : world(std::move(session)) {}
     virtual ~MapScene() = default;
     bool walking() const { return moving; }
     void step(Facing dir, uint64_t now);

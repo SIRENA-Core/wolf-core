@@ -1,13 +1,21 @@
 #include "world.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <stdexcept>
 #include <utility>
 
 namespace wolf {
-uint32_t TileSet::properties(uint32_t tile) const {
-    if (tile < 100000) return flags.at(tile + 32);
+size_t TileSet::tile_index(uint32_t tile) const {
+    if (tile < 100000) return tile + slots;
     auto index = tile / 100000 - 1;
-    if (index >= automatic.size()) throw std::runtime_error("Invalid automatic tile slot");
+    if (index >= slots) throw std::runtime_error("Invalid automatic tile slot");
+    return index;
+}
+
+uint32_t TileSet::properties(uint32_t tile) const {
+    const auto index = tile_index(tile);
+    if (auto it = overrides.find(index); it != overrides.end()) return it->second;
     return index ? flags.at(index) : 0x200; // transparent tile inherits the layer below
 }
 
@@ -51,8 +59,16 @@ uint32_t blocked(const Map& m, const TileSet& set, Point p) {
 World::World(fs::path root, Destination destination)
     : data(std::move(root)), place(std::move(destination)),
       set(read_tileset(data, place.map.tileset)), db(data),
-      hero(db.state.at(0).strings.at(db.state.at(6).numbers.at(0).at(1)).at(2)),
-      player{int(place.x), int(place.y)} {}
+      config(read_startup(data, db.system)), hero(config.hero), player{int(place.x), int(place.y)} {
+    sys[119] = config.base_scale();
+    // Legacy map preview may start after the stock party initialization code.
+    if (hero.empty() && db.state.size() > 6 && !db.state[6].numbers.empty() &&
+        db.state[6].numbers[0].size() > 1) {
+        const auto id = size_t(db.state[6].numbers[0][1]);
+        if (id < db.state[0].strings.size() && db.state[0].strings[id].size() > 2)
+            hero = db.state[0].strings[id][2];
+    }
+}
 
 void World::enable_sample_quest() {
     auto& state = db.state;
@@ -61,6 +77,7 @@ void World::enable_sample_quest() {
         throw std::runtime_error("Quest preview requires the official sample");
     state.at(0).numbers.at(12).at(0) = 10;
     state.at(6).numbers.at(0).at(0) = 1;
+    sample_quest_preview = true;
 }
 
 const Event* World::event_at(Point p) const {
@@ -70,12 +87,192 @@ const Event* World::event_at(Point p) const {
     return nullptr;
 }
 
+Point World::follow_origin(Point pixels, int width, int height) const {
+    const int size = config.tile_size;
+    auto origin = [size](int pos, int map, int extent) {
+        if (map < extent) return (map - extent) / 2;
+        return std::clamp(pos + size/2 - extent/2, 0, map - extent);
+    };
+    return {origin(pixels.x, int(place.map.width)*size, width),
+            origin(pixels.y, int(place.map.height)*size, height)};
+}
+
+Point World::camera_origin(Point pixels, int width, int height) const {
+    if (!scroll) return follow_origin(pixels,width,height);
+    const auto& pan = *scroll;
+    const Point to = pan.follow ? follow_origin(pixels,width,height) : pan.to;
+    const float t = pan.movement.progress(clock);
+    if (t >= 1) return to;
+    return {pan.from.x + int((to.x-pan.from.x)*t),pan.from.y + int((to.y-pan.from.y)*t)};
+}
+
+Point World::camera_origin() const {
+    return camera_origin(player_pixels(), config.width, config.height);
+}
+
+bool World::scroll_camera(const Command& cmd) {
+    const auto& a = cmd.args;
+    if (a.size() != 3 || !cmd.texts.empty() || (a[0] & ~0x3ff)) return false;
+    const int mode = a[0] & 15, speed = (a[0] >> 4) & 15;
+    if (mode > 3 || speed > 10) return false;
+    const auto from = camera_origin();
+    if (mode == 2 || mode == 3) {
+        if (a[1] || a[2] || (a[0] & 0x300)) return false;
+        if (mode == 2) scroll = Scroll{from,from,{}};
+        else scroll.reset();
+        return true;
+    }
+    const int tile = config.tile_size;
+    Point to = follow_origin(player_pixels(),config.width,config.height);
+    if (mode == 0) {
+        const int unit = (a[0] & 0x200) ? 1 : tile;
+        auto move = [unit](int start, int amount, int limit) {
+            if (limit < 0) return limit/2;
+            return int(std::clamp<int64_t>(start + int64_t(amount)*unit,0,limit));
+        };
+        to.x = move(from.x,value(a[1]),int(place.map.width)*tile-config.width);
+        to.y = move(from.y,value(a[2]),int(place.map.height)*tile-config.height);
+    } else if (a[1] || a[2]) return false;
+
+    // Approximate normal speed as one tile per eight logical frames.
+    // The instant entry interrupts the otherwise geometric speed table.
+    uint64_t duration = 0;
+    if (speed != 8) {
+        const int distance = std::max(std::abs(to.x-from.x),std::abs(to.y-from.y));
+        const int rate = tile << (speed < 8 ? speed : speed-1);
+        duration = (uint64_t(distance)*64 + rate-1)/rate;
+        if (duration > 360000) return false;
+    }
+    scroll = Scroll{from,to,{clock,duration*1000},mode == 1};
+    if (duration && (a[0] & 0x100)) wake = clock + duration*1000;
+    return true;
+}
+
+int World::character_value(int id, int property) const {
+    const int size = config.tile_size;
+    Point point = player;
+    int direction = int(facing);
+    auto half = player_half();
+    auto pixels = player_pixels();
+    pixels.y -= jump_height();
+    if (id != -2) {
+        if (id == -1) id = int(event_id);
+        const auto& events = place.map.events;
+        auto found = std::find_if(events.begin(), events.end(), [&](const auto& e) {
+            return int(e.id) == id;
+        });
+        if (id < 0 || found == events.end()) throw std::invalid_argument("Invalid character id");
+        point = {int(found->x), int(found->y)};
+        const auto pose = event_pose(*found,active_page(*found));
+        half = pose.half;
+        pixels = pose.pixels;
+        direction = pose.direction;
+    }
+    switch (property) {
+    case 0: return point.x;
+    case 1: return point.y;
+    case 2: return half.x;
+    case 3: return half.y;
+    case 5: return direction;
+    case 6: return pixels.x + size/2 - camera_origin().x;
+    case 7: return pixels.y + size - camera_origin().y;
+    case 9:
+        if (!inside(place.map, point)) break;
+        for (auto l = place.map.layers; l; --l) {
+            const auto tile = place.map.tile(point.x,point.y,l-1);
+            if (set.properties(tile) & 0x200) continue;
+            const auto index = set.tile_index(tile);
+            if (index >= set.tags.size()) throw std::invalid_argument("Missing tile tag");
+            return set.tags[index];
+        }
+        return 0;
+    default: break;
+    }
+    throw std::invalid_argument("Unsupported character property");
+}
+
+int World::tile_number(int raw) {
+    // Literal IDs reserve 0..7 for autotiles and encode the extra slots
+    // starting at -11. Variable operands use the full tileset index.
+    if (raw >= 1000000) return value(raw);
+    if (raw >= 8) return raw + int(set.slots) - 8;
+    if (raw >= 0) return raw;
+    if (raw <= -11 && raw >= -34 && -raw-3 < int(set.slots)) return -raw-3;
+    throw std::invalid_argument("Invalid automatic tile number");
+}
+
+bool World::change_tile_flags(const Command& cmd) {
+    const auto& a = cmd.args;
+    if (!on_map() || a.size() != 2 || cmd.route || !cmd.texts.empty()) return false;
+    // Four blocked edges, above actors, bush, counter and inherit passage.
+    constexpr int mask = 0x0f | 0x10 | 0x40 | 0x80 | 0x200;
+    if (a[1] & ~mask) return false;
+    if (a[0] == -1000000) {
+        set.overrides.clear();
+        return true;
+    }
+    const int index = tile_number(a[0]);
+    if (size_t(index) >= set.flags.size()) return false;
+    set.overrides[size_t(index)] = uint32_t(a[1]);
+    return true;
+}
+
+bool World::overwrite_tiles(const Command& cmd) {
+    const auto& a = cmd.args;
+    if (!on_map() || a.size() != 6 || cmd.route || !cmd.texts.empty()) return false;
+    auto& map = place.map;
+    const int layer = value(a[0]), x = value(a[1]), y = value(a[2]);
+    const int width = value(a[3]), height = value(a[4]);
+    const int number = tile_number(a[5]);
+    if (layer < 1 || layer > int(map.layers) || !inside(map,{x,y}) || width <= 0 || height <= 0 ||
+        size_t(number) >= set.flags.size()) return true;
+    const int end_x = x + std::min(width,int(map.width)-x);
+    const int end_y = y + std::min(height,int(map.height)-y);
+    const auto tile = number < int(set.slots) ? (number+1)*100000u + 4444u : uint32_t(number)-set.slots;
+    auto cell = [&](int i, int j) -> uint32_t& {
+        return map.tiles.at(((size_t(layer)-1)*map.width+i)*map.height+j);
+    };
+    for (int i=x; i<end_x; ++i)
+        for (int j=y; j<end_y; ++j) cell(i,j) = tile;
+
+    // Only the boundary and its neighbors can have changed connections.
+    for (int i=std::max(0,x-1); i<std::min(int(map.width),end_x+1); ++i) {
+        for (int j=std::max(0,y-1); j<std::min(int(map.height),end_y+1); ++j) {
+            if (i>x && i+1<end_x && j>y && j+1<end_y) continue;
+            const auto group = cell(i,j)/100000;
+            if (group < 2) continue;
+            auto joins = [&](int dx, int dy) {
+                return !inside(map,{i+dx,j+dy}) || cell(i+dx,j+dy)/100000 == group;
+            };
+            unsigned shape = 0;
+            for (int dy : {-1,1}) for (int dx : {-1,1}) {
+                const unsigned sides = unsigned(joins(0,dy)) + 2*unsigned(joins(dx,0));
+                shape = 10*shape + sides + unsigned(sides == 3 && joins(dx,dy));
+            }
+            cell(i,j) = group*100000 + shape;
+        }
+    }
+    return true;
+}
+
+bool World::solid_actor(const Event& event, const Page& page) const {
+    const auto it = event_motion.find(event.id);
+    if (it != event_motion.end() && it->second.page == size_t(&page-event.pages.data())) {
+        const auto& state = it->second;
+        if (state.through || (state.next < state.actions.size() &&
+            state.actions[state.next].code == 21 && clock < state.actions[state.next].end)) return false;
+        return page.chip >= 0 || !(state.graphic ? *state.graphic : page.graphic).empty();
+    }
+    return !(page.route.settings[4] & 8) && (page.chip >= 0 || !page.graphic.empty());
+}
+
 bool World::can_stand(Point p) const {
     if (!inside(place.map, p) || blocked(place.map, set, p) == 15) return false;
-    const auto* e = event_at(p);
-    if (!e) return true;
-    const auto& page = *active_page(*e);
-    return page.chip < 0 && page.graphic.empty();
+    for (const auto& event : place.map.events) {
+        if (event.x != uint32_t(p.x) || event.y != uint32_t(p.y)) continue;
+        if (const auto* page = active_page(event); page && solid_actor(event,*page)) return false;
+    }
+    return true;
 }
 
 bool World::can_move(Point from, Facing dir) const {
@@ -86,21 +283,52 @@ bool World::can_move(Point from, Facing dir) const {
            !(blocked(m, set, from) & edge(dir)) && !(blocked(m, set, to) & edge(reverse));
 }
 
+bool World::route_passable(Point from, Point to, std::optional<Facing> dir, const Event* self) const {
+    const Point start{from.x/2,from.y/2}, finish{to.x/2,to.y/2};
+    const auto& map = place.map;
+    if (!inside(map,start) || !inside(map,finish)) return false;
+    // Jumps test the landing tile without crossing a particular edge.
+    if (!dir && blocked(map,set,finish) == 15) return false;
+    if (dir && start != finish && ((blocked(map,set,start) & edge(*dir)) ||
+        (blocked(map,set,finish) & edge(Facing(10-int(*dir)))))) return false;
+    if (self && !motion.through && to == player_half()) return false;
+    for (const auto& event : map.events) {
+        if (&event == self || event.x != uint32_t(finish.x) || event.y != uint32_t(finish.y)) continue;
+        auto page = active_page(event);
+        if (page && solid_actor(event,*page) && event_pose(event,*page).half == to) return false;
+    }
+    return true;
+}
+
+bool World::player_moving() const {
+    if (clock < step_end) return true;
+    if (motion.next >= motion.actions.size()) return false;
+    const auto& action = motion.actions[motion.next];
+    return (action.code <= 7 || action.code == 21) && action.at <= clock && clock < action.end &&
+           action.target != player_half();
+}
+
 bool World::step(Facing dir) {
-    if (talking()) return false;
+    if (!can_walk() || motion.end > clock || key_control.at(size_t(dir))) return false;
     facing = dir;
-    if (!can_move(player, dir)) return false;
+    if (!can_move(player, dir)) {
+        touch_event(adjacent(player,dir),std::nullopt);
+        return false;
+    }
     player = adjacent(player, dir);
+    step_end = clock + step_ms * 60;
     return true;
 }
 
 void World::dismiss() {
     shop_result = -1;
     wake = 0;
+    key_wait.reset();
     pictures.clear();
     frames.clear();
     speaker.clear();
     message.clear();
+    message_centered = false;
     options.clear();
     selection = 0;
     unsupported = 0;
@@ -108,6 +336,7 @@ void World::dismiss() {
 
 void World::trigger(const Event& event) {
     dismiss();
+    check_automatic = true;
     speaker = event.name;
     event_id = event.id;
     frames.push_back({active_page(event)->commands, 0, 0});
@@ -115,9 +344,18 @@ void World::trigger(const Event& event) {
 }
 
 void World::update(uint64_t milliseconds) {
+    if (stopped()) return;
+    if (continuous()) {
+        if (milliseconds < host_epoch) return;
+        const auto elapsed = (milliseconds - host_epoch) * 60 / 1000;
+        if (elapsed > 100000000) throw std::runtime_error("Session time outside limits");
+        advance_title(epoch_frame - choice_frame + int(elapsed));
+        return;
+    }
     clock = milliseconds * 60;
     effects.now = clock;
-    if (waiting() && clock >= wake) {
+    advance_route();
+    if (!unsupported && wake && clock >= wake) {
         // Keep fractional frame time across waits, but never replay a backlog
         // of sounds after the window has been suspended.
         const auto current = clock;
@@ -130,22 +368,89 @@ void World::update(uint64_t milliseconds) {
 
 void World::resume() {
     message.clear();
+    message_centered = false;
     if (unsupported) return dismiss();
     if (!options.empty()) {
+        sys[20] = int(selection);
+        sys[7] = 0;
         const int indent = frames.back().indent + 1;
         frames.push_back({std::move(options.at(selection).commands), 0, indent});
         options.clear();
+        cancel_option.reset();
         selection = 0;
     }
     unsigned budget = 10000;
-    while (!frames.empty()) {
+    run_commands(budget);
+}
+
+bool World::start_automatic_event() {
+    if (reserved_common) {
+        const auto id = *reserved_common;
+        reserved_common.reset();
+        auto found = std::find_if(db.common.begin(), db.common.end(),
+                                  [id](const Common& c) { return c.id == id; });
+        if (found != db.common.end()) {
+            Call call;
+            call.id = found->id;
+            speaker = found->name;
+            frames.push_back({found->program, 0, 0, call});
+            check_automatic = true;
+            return true;
+        }
+    }
+    while (!reserved_events.empty()) {
+        const auto id = reserved_events.front();
+        reserved_events.erase(reserved_events.begin());
+        auto found = std::find_if(place.map.events.begin(), place.map.events.end(),
+                                  [id](const Event& e) { return e.id == id; });
+        if (found != place.map.events.end()) {
+            if (const auto* page = active_page(*found)) {
+                event_id = found->id;
+                speaker = found->name;
+                frames.push_back({page->commands, 0, 0});
+                check_automatic = true;
+                return true;
+            }
+        }
+    }
+    if (!check_automatic) return false;
+    // A page runs once per activation. Recheck after its final command as
+    // it may have enabled another event without changing maps.
+    const Event* next = nullptr;
+    const Page* selected = nullptr;
+    for (const auto& event : place.map.events) {
+        const auto* page = active_page(event);
+        if (!page || page->trigger != 1) {
+            automatic_pages.erase(event.id);
+            continue;
+        }
+        const size_t index = size_t(page - event.pages.data());
+        auto prior = automatic_pages.find(event.id);
+        if (prior != automatic_pages.end() && prior->second == index) continue;
+        if (!next) {
+            next = &event;
+            selected = page;
+            automatic_pages[event.id] = index;
+        }
+    }
+    check_automatic = next != nullptr;
+    if (!next) return false;
+    event_id = next->id;
+    speaker = next->name;
+    frames.push_back({selected->commands,0,0});
+    return true;
+}
+
+void World::run_commands(unsigned& budget, Parallel* task) {
+    while (!frames.empty() || (!task && start_automatic_event())) {
         auto& frame = frames.back();
         if (frame.pc == frame.program.size() || !frame.program[frame.pc].opcode) {
             if (frame.repeats == -1 || frame.repeats > 1) {
-                if (!budget--) {
+                if (!budget) {
                     unsupported = frame.repeats == -1 ? 170 : 179;
                     return;
                 }
+                --budget;
                 if (frame.repeats > 1) --frame.repeats;
                 frame.pc = 0;
                 continue;
@@ -154,16 +459,24 @@ void World::resume() {
             continue;
         }
         const auto& cmd = frame.program[frame.pc];
-        if (!budget-- || frames.size() > 64 || cmd.indent != frame.indent) {
+        if (!budget || frames.size() > 64 || cmd.indent != frame.indent ||
+            (task && (cmd.opcode == 101 || cmd.opcode == 102 ||
+                      (cmd.opcode == 130 && (cmd.args.empty() || cmd.args[0] == -1))))) {
             unsupported = cmd.opcode;
             return;
         }
+        --budget;
         if (cmd.opcode == 102) {
-            options = read_choices(frame.program, frame.pc);
+            cancel_mode = cmd.args.empty() ? 1 : ((cmd.args[0] >> 4) & 15);
+            Choice cancel_branch;
+            options = read_choices(frame.program, frame.pc, &cancel_branch);
+            cancel_option = std::move(cancel_branch);
+            selection = size_t(std::clamp(sys[7], 0, int(options.size()) - 1));
             try {
                 for (auto& option : options) option.label = expand(option.label);
             } catch (const std::invalid_argument&) {
                 options.clear();
+                cancel_option.reset();
                 unsupported = cmd.opcode;
             }
             return;
@@ -172,7 +485,7 @@ void World::resume() {
         const auto opcode = cmd.opcode;
         if (opcode == 101) {
             try {
-                if (!cmd.texts.empty()) message = expand(cmd.texts.front());
+                if (!cmd.texts.empty()) show_message(cmd.texts.front());
             } catch (const std::invalid_argument&) {
                 unsupported = opcode;
                 return;
@@ -180,14 +493,113 @@ void World::resume() {
             if (!message.empty()) return;
             continue;
         }
+        if (opcode == 174 || opcode == 175) {
+            if (task || !cmd.args.empty() || !cmd.texts.empty() || cmd.route) {
+                unsupported = opcode;
+                return;
+            }
+            title_requested = opcode == 174;
+            quit_requested = opcode == 175;
+            dismiss();
+            return;
+        }
+        if (opcode == 220) {
+            // Saving reads a snapshot. Loading would invalidate the active
+            // parallel task and its borrowed stack in run_parallel.
+            if ((task && (cmd.args.empty() || cmd.args[0] != 0)) || !game_save(cmd)) {
+                unsupported = opcode;
+                return;
+            }
+            continue;
+        }
         if (opcode == 130) {
-            auto next = transfer(data, cmd.args);
-            if (next.map.tileset != place.map.tileset) set = read_tileset(data, next.map.tileset);
+            // Newer maps can append a sixth field. Only its default is known.
+            const int flags = cmd.args.size() >= 5 ? cmd.args[4] : 0;
+            if (cmd.args.size() < 4 || cmd.args.size() > 6 ||
+                (cmd.args.size() == 6 && cmd.args[5] != 0)) {
+                unsupported = opcode;
+                return;
+            }
+            if (cmd.args[0] != -1) {
+                // For a map event the destination is local to this map. -2
+                // denotes the executing event. This does not reset the camera.
+                const auto id = cmd.args[0] == -2 ? event_id : uint32_t(cmd.args[0]);
+                auto& events = place.map.events;
+                auto found = std::find_if(events.begin(), events.end(),
+                                          [id](const auto& e){ return e.id == id; });
+                const bool precise = flags == 1;
+                const uint32_t units = precise ? 2 : 1;
+                const auto x = uint32_t(cmd.args[1]), y = uint32_t(cmd.args[2]);
+                if (found == events.end() || (flags && !precise) ||
+                    x >= place.map.width*units || y >= place.map.height*units) {
+                    unsupported = opcode;
+                    return;
+                }
+                event_motion.erase(id);
+                found->x = x/units;
+                found->y = y/units;
+                if (precise && ((x|y)&1)) {
+                    auto state = initial_motion(*found,active_page(*found));
+                    state.remainder = {int(x%2),int(y%2)};
+                    event_motion.emplace(id,std::move(state));
+                }
+                continue;
+            }
+            if ((flags & ~0x31) != 0) {
+                unsupported = opcode;
+                return;
+            }
+            const bool precise = (flags & 1) != 0;
+            int tx = 0, ty = 0, map_id = -1;
+            try {
+                tx = value(cmd.args[1]);
+                ty = value(cmd.args[2]);
+                map_id = cmd.args[3] == -1 ? place.map_id : value(cmd.args[3]);
+            } catch (const std::invalid_argument&) {
+                unsupported = opcode;
+                return;
+            }
+            if (tx < 0 || ty < 0 || map_id < 0) {
+                unsupported = opcode;
+                return;
+            }
+            const int tile_x = precise ? tx / 2 : tx;
+            const int tile_y = precise ? ty / 2 : ty;
+            auto next = transfer(data, {-1, tile_x, tile_y, map_id});
+            if (precise && (uint32_t(tx) >= next.map.width * 2 || uint32_t(ty) >= next.map.height * 2)) {
+                unsupported = opcode;
+                return;
+            }
+            if (!on_map() || next.map.tileset != place.map.tileset)
+                set = read_tileset(data, next.map.tileset);
+            if (place.map_id != next.map_id) {
+                erased_events.clear();
+                set.overrides.clear();
+            }
             place = std::move(next);
+            title_scene = false;
+            holding_black = false;
+            map_tasks.clear();
+            reserved_events.clear();
+            scroll.reset();
+            motion.actions.clear();
+            motion.next = 0;
+            motion.end = 0;
+            step_end = 0;
+            motion.remainder = precise ? Point{tx % 2, ty % 2} : Point{};
+            event_motion.clear();
+            // A map transfer clears local effects, but screen colour persists
+            // until the script changes it (often after the next map's setup).
+            const auto tone = effects.screen_tone();
             effects = {};
+            effects.tone_from = effects.tone_to = tone;
             effects.now = clock;
             player = {int(place.x), int(place.y)};
-            return dismiss();
+            // Finish the caller, including any outstanding common-event returns,
+            // before starting the destination's automatic page.
+            automatic_pages.clear();
+            check_automatic = true;
+            continue;
         }
         if (!execute(cmd)) {
             unsupported = opcode;
@@ -195,26 +607,69 @@ void World::resume() {
         }
         if (waiting() || shopping()) return;
     }
-    dismiss();
+    if (!task) dismiss();
 }
 
 void World::arrive(Point from) {
+    touch_event(player,from);
+}
+
+void World::touch_event(Point target, std::optional<Point> from) {
+    if (stopped()) return;
+    if (talking()) return; // do not replace the blocking interpreter during 230
+    if (!inside(place.map,target)) return;
     for (const auto& e : place.map.events) {
         const auto* active = active_page(e);
-        if (!active || active->trigger != 3) continue;
+        if (!active || (active->trigger != 3 && active->trigger != 4)) continue;
         const auto& page = *active;
-        // Sample trigger extents are in half steps. Fire once on entering the area.
+        const auto half = event_pose(e,page).half;
         auto covers = [&](Point p) {
-            auto x = uint32_t(p.x), y = uint32_t(p.y);
-            return (x > e.x ? x - e.x : e.x - x) <= page.range_x / 2u &&
-                   (y > e.y ? y - e.y : e.y - y) <= page.range_y / 2u;
+            return std::abs(2*p.x + motion.remainder.x - half.x) <= page.range_x + (from ? 0 : 1) &&
+                   std::abs(2*p.y + motion.remainder.y - half.y) <= page.range_y;
         };
-        if (covers(player) && !covers(from)) return trigger(e);
+        if (!covers(target)) continue;
+        if (from) {
+            if (page.trigger == 3 || !covers(*from)) return trigger(e);
+        } else {
+            // A through event on a wall can be touched from the front. A
+            // passable floor trigger must wait for the player to enter it.
+            const Point tile{int(e.x),int(e.y)};
+            if (solid_actor(e,page) || (inside(place.map,tile) && blocked(place.map,set,tile) == 15))
+                return trigger(e);
+        }
+    }
+}
+
+void World::cancel_choice() {
+    if (options.empty() || unsupported) return;
+    if (cancel_mode == 1) return; // cannot cancel
+    if (cancel_mode == 0) {
+        sys[20] = -1;
+        sys[7] = 0;
+        const int indent = frames.back().indent + 1;
+        if (cancel_option && !cancel_option->commands.empty())
+            frames.push_back({std::move(cancel_option->commands), 0, indent});
+        cancel_option.reset();
+        options.clear();
+        selection = 0;
+        resume();
+        return;
+    }
+    if (cancel_mode >= 2 && size_t(cancel_mode - 2) < options.size()) {
+        selection = size_t(cancel_mode - 2);
+        cancel_option.reset();
+        interact();
     }
 }
 
 void World::interact() {
+    if (stopped()) return;
+    if (continuous() && unsupported) return;
+    if (awaiting_key()) return press(10);
     if (waiting()) return;
+    if (!talking() && key_control[10]) return;
+    struct ClearInput { int& key; ~ClearInput() { key = 0; } } clear{input_key};
+    input_key = 10;
     if (shopping()) {
         auto* dest = variable(shop_result);
         if (!dest) return dismiss();
@@ -230,17 +685,29 @@ void World::interact() {
         selection = 0;
     }
     if (talking()) return resume();
-    auto target = adjacent(player, facing);
-    auto e = event_at(target);
+    auto action_at = [&](Point cell, bool front) -> const Event* {
+        const int x = 2*cell.x + motion.remainder.x, y = 2*cell.y + motion.remainder.y;
+        for (const auto& event : place.map.events) {
+            const auto* page = active_page(event);
+            if (!page || page->trigger != 0) continue;
+            const auto pos = event_pose(event,page).half;
+            if (std::abs(pos.x-x) <= page->range_x + int(front) &&
+                std::abs(pos.y-y) <= page->range_y) return &event;
+        }
+        return nullptr;
+    };
+    if (auto here = action_at(player,false)) return trigger(*here);
+    const auto target = adjacent(player, facing);
+    auto e = action_at(target,true);
     if (!e && inside(place.map, target)) {
         const auto& m = place.map;
         for (uint32_t l = 0; l < m.layers; ++l) {
             if (set.properties(m.tile(target.x, target.y, l)) & 0x80) {
-                e = event_at(adjacent(target, facing));
+                e = action_at(adjacent(target, facing),true);
                 break;
             }
         }
     }
-    if (e && active_page(*e)->trigger == 0) trigger(*e);
+    if (e) trigger(*e);
 }
 } // namespace wolf

@@ -34,7 +34,7 @@ else()
 endif()
 
 add_library(wolf_core STATIC native/archive.cpp native/encoding.cpp native/map.cpp native/title.cpp native/world.cpp
-                             native/script.cpp native/effects.cpp native/map_scene.cpp)
+                             native/script.cpp native/save.cpp native/effects.cpp native/map_scene.cpp)
 target_compile_features(wolf_core PUBLIC cxx_std_20)
 target_include_directories(wolf_core PUBLIC native)
 target_link_libraries(wolf_core PRIVATE wolf_lz4)
@@ -74,6 +74,9 @@ if(WOLF_PREVIEW)
         target_compile_options(wolf_vorbis PRIVATE /W0)
     endif()
     add_executable(wolf-preview native/preview.cpp native/scene.cpp native/audio.cpp)
+    wolf_source(dr_libs "https://codeload.github.com/mackron/dr_libs/zip/dfbebc36e7a17a0f9511798c1bd77d96f0e74413"
+        010EEE8A070038870E9B18CC0B7ED07B1845AD6B6A3FAF92CDEFD7A6FF9C3570)
+    target_include_directories(wolf-preview SYSTEM PRIVATE "${dr_libs_SOURCE_DIR}")
     target_link_libraries(wolf-preview PRIVATE wolf_core wolf_vorbis SDL3::SDL3 SDL3_ttf::SDL3_ttf)
     if(WIN32)
         add_custom_command(TARGET wolf-preview POST_BUILD COMMAND ${CMAKE_COMMAND} -E

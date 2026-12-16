@@ -14,29 +14,18 @@ namespace {
 constexpr uint32_t max_bytes = 64 * 1024 * 1024;
 constexpr uint8_t map_prefix[] = {0,0,0,0,0,0,0,0,0,0,'W','O','L','F','M',0,0x55,0,0,0,0x67,0,0,0,0x69};
 constexpr uint8_t db_prefix[] = {0,'W',0,0,'O','L','U','F','M',0,0xc4};
+constexpr std::string_view notice_prefix("Extracting data from encrypted files violates the guidelines.\0", 62);
+
+void strip_notice(std::vector<uint8_t>& data) {
+    if (data.size() >= notice_prefix.size() &&
+        std::equal(notice_prefix.begin(), notice_prefix.end(),
+                   reinterpret_cast<const char*>(data.data()))) {
+        data.erase(data.begin(), data.begin() + static_cast<std::ptrdiff_t>(notice_prefix.size()));
+    }
+}
 
 uint32_t little(const uint8_t* b) {
     return b[0] | (uint32_t(b[1]) << 8) | (uint32_t(b[2]) << 16) | (uint32_t(b[3]) << 24);
-}
-
-std::vector<uint8_t> unpack(const fs::path& path, std::span<const uint8_t> prefix) {
-    std::ifstream in(path, std::ios::binary);
-    std::vector<uint8_t> header(prefix.size() + 8);
-    if (!in.read(reinterpret_cast<char*>(header.data()), header.size()) ||
-        !std::equal(prefix.begin(), prefix.end(), header.begin()))
-        throw std::runtime_error("Invalid or unsupported header: " + utf8(path.filename()));
-    const auto raw = little(header.data() + prefix.size());
-    const auto packed = little(header.data() + prefix.size() + 4);
-    if (raw < 4 || raw > max_bytes || !packed || packed > max_bytes)
-        throw std::runtime_error("Block size outside limits");
-    std::vector<char> compressed(packed);
-    if (!in.read(compressed.data(), packed) || in.peek() != std::char_traits<char>::eof())
-        throw std::runtime_error("Compressed size mismatch");
-    std::vector<uint8_t> data(raw);
-    if (LZ4_decompress_safe(compressed.data(), reinterpret_cast<char*>(data.data()),
-                            int(packed), int(raw)) != int(raw))
-        throw std::runtime_error("Invalid LZ4 block");
-    return data;
 }
 
 struct MapPayload {
@@ -51,7 +40,10 @@ MapPayload unpack_map(const fs::path& path) {
     if (size < std::streampos(25)) throw std::runtime_error("Map header is truncated");
     std::vector<uint8_t> file(static_cast<size_t>(size));
     in.seekg(0);
-    if (!in.read(reinterpret_cast<char*>(file.data()), size) ||
+    if (!in.read(reinterpret_cast<char*>(file.data()), size))
+        throw std::runtime_error("Cannot read map: " + utf8(path.filename()));
+    strip_notice(file);
+    if (file.size() < 25 ||
         !std::equal(std::begin(map_prefix), std::begin(map_prefix) + 16, file.begin()) ||
         (file[16] != 0 && file[16] != 0x55) || little(file.data() + 20) < 0x64)
         throw std::runtime_error("Invalid or unsupported map header: " + utf8(path.filename()));
@@ -161,7 +153,11 @@ public:
         for (auto& v : p.variables) v = std::bit_cast<std::int32_t>(word());
         for (auto& v : p.thresholds) v = std::bit_cast<std::int32_t>(word());
         p.route = route();
-        for (auto n = records(word()); n; --n) p.commands.push_back(command());
+        for (auto n = records(word()); n; --n) {
+            auto c = command();
+            c.source_index = p.commands.size();
+            p.commands.push_back(std::move(c));
+        }
         take(5); // page metadata and shadow ID
         p.range_x = byte();
         p.range_y = byte();
@@ -200,14 +196,21 @@ Map read_map(const fs::path& path, bool full) {
     map.width = r.word();
     map.height = r.word();
     map.event_count = r.word();
-    map.layers = payload.version >= 0x67 ? r.word() : 3;
     if (payload.version >= 0x67) r.word(); // additional layer metadata
+    map.layers = payload.version >= 0x67 ? r.word() : 3;
     const auto cells = std::uint64_t(map.width) * map.height;
-    if (!cells || !map.layers || !r.left() || cells > (r.left() - 1) / 4 / map.layers)
+    const bool omitted_tiles = r.left() >= 4 &&
+        little(data.data() + (data.size() - r.left())) == 0xffffffffu;
+    if (!cells || !map.layers || !r.left() ||
+        (!omitted_tiles && cells > (r.left() - 1) / 4 / map.layers))
         r.fail("Invalid map dimensions");
     if (!full) return map;
-    map.tiles.resize(static_cast<size_t>(cells * map.layers));
-    for (auto& tile : map.tiles) tile = r.word();
+    map.tiles.resize(static_cast<size_t>(cells * map.layers), 0);
+    if (omitted_tiles) {
+        r.word();
+    } else {
+        for (auto& tile : map.tiles) tile = r.word();
+    }
     for (auto n = r.records(map.event_count); n; --n) map.events.push_back(r.event());
     r.expect(0x66);
     if (r.left()) r.fail("Trailing map data");
@@ -221,6 +224,7 @@ static std::vector<uint8_t> raw_database(const fs::path& path) {
     std::ifstream stream(path, std::ios::binary);
     if (!stream.read(reinterpret_cast<char*>(buffer.data()), buffer.size()))
         throw std::runtime_error("Incomplete database");
+    strip_notice(buffer);
     return buffer;
 }
 
@@ -229,31 +233,64 @@ static void database_header(Reader& r, uint8_t version) {
     r.expect(version);
 }
 
+static std::vector<uint8_t> decompress_lz4_tail(std::span<const uint8_t> bytes, size_t offset) {
+    if (bytes.size() < offset + 8) throw std::runtime_error("Truncated LZ4 header");
+    const auto raw = little(bytes.data() + offset);
+    const auto packed = little(bytes.data() + offset + 4);
+    if (raw < 4 || raw > max_bytes || !packed || packed > max_bytes ||
+        bytes.size() != offset + 8ull + packed)
+        throw std::runtime_error("Compressed size mismatch");
+    std::vector<uint8_t> data(raw);
+    if (LZ4_decompress_safe(reinterpret_cast<const char*>(bytes.data() + offset + 8),
+                            reinterpret_cast<char*>(data.data()), int(packed), int(raw)) != int(raw))
+        throw std::runtime_error("Invalid LZ4 block");
+    return data;
+}
+
 TileSet read_tileset(const fs::path& data, uint32_t index) {
-    const auto bytes = raw_database(asset(data, "BasicData/TileSetData.dat", ".dat"));
+    auto bytes = raw_database(asset(data, "BasicData/TileSetData.dat", ".dat"));
+    if (bytes.size() < 16) throw std::runtime_error("Truncated tileset header");
+    // Plain and encoded database wrappers both precede the version byte.
+    // The encoded payload uses three interleaved legacy PRNG sequences.
+    if (bytes.front()) {
+        constexpr size_t seeds[] = {0,3,9};
+        constexpr size_t stride[] = {1,2,5};
+        for (size_t stream = 0; stream < 3; ++stream) {
+            uint32_t state = bytes[seeds[stream]];
+            for (size_t i = 10; i < bytes.size(); i += stride[stream]) {
+                state = 214013u * state + 2531011u;
+                bytes[i] ^= uint8_t((state >> 28) & 7);
+            }
+        }
+    } else {
+        for (size_t i = 0; i < 10; ++i) {
+            if (i == 6 && !bytes[i]) continue;
+            if (bytes[i] != db_prefix[i]) throw std::runtime_error("Invalid tileset header");
+        }
+    }
     Reader r(bytes);
-    database_header(r, 210);
+    r.take(10);
+    const auto version = r.byte();
+    if (version != 209 && version != 210 && version != 211) r.fail("Unsupported tileset version");
     auto count = r.records(r.word());
     if (index >= count) r.fail("Unknown tileset");
     TileSet selected;
     for (uint32_t i = 0; i < count; ++i) {
         TileSet set;
-        r.text(); // name
+        set.slots = version == 209 ? 16 : 32;
+        r.text();
         set.base = r.text();
-        // Automatic slot zero is the transparent chip. The other 31 have filenames.
-        for (size_t slot = 1; slot < set.automatic.size(); ++slot)
-            set.automatic[slot] = r.text();
+        for (size_t slot = 1; slot < set.slots; ++slot) set.automatic[slot] = r.text();
         r.expect(0xff);
-        r.take(r.word()); // numeric tags
+        const auto tags = r.take(r.word());
         r.expect(0xff);
         auto n = r.records(r.word());
         if (i == index) {
+            set.tags.assign(tags.begin(), tags.end());
             set.flags.resize(n);
             for (auto& value : set.flags) value = r.word();
             selected = std::move(set);
-        } else {
-            r.take(n * 4);
-        }
+        } else r.take(n * 4);
     }
     r.expect(0xcf);
     if (r.left()) r.fail("Unexpected tileset trailer");
@@ -288,18 +325,35 @@ std::vector<Table> project_tables(const fs::path& path) {
     return result;
 }
 
-std::vector<Table> tables(const fs::path& data, const std::string& base, bool compressed) {
-    auto result = project_tables(asset(data, base + ".project", ".project"));
-    auto path = asset(data, base + ".dat", ".dat");
-    const auto bytes = compressed ? unpack(path, db_prefix) : raw_database(path);
+std::vector<Table> read_tables(const fs::path& path, std::optional<std::vector<Table>> project) {
+    auto raw_bytes = raw_database(path);
+    if (raw_bytes.size() < 11) throw std::runtime_error("Missing database header");
+    const auto version = raw_bytes[10];
+    const bool compressed = version == 0xc4;
+    if (compressed && !std::equal(std::begin(db_prefix), std::end(db_prefix), raw_bytes.begin()))
+        throw std::runtime_error("Invalid or unsupported header: " + utf8(path.filename()));
+    const auto bytes = compressed ? decompress_lz4_tail(raw_bytes, 11) : std::move(raw_bytes);
     Reader r(bytes);
-    if (!compressed) database_header(r, 194);
-    if (r.word() != result.size()) r.fail("Database/project mismatch");
-    for (auto& t : result) {
+    if (!compressed) {
+        if (version == 0xc1 && bytes[6] == 0) {
+            constexpr uint8_t legacy[] = {0,'W',0,0,'O','L',0,'F','M',0,0xc1};
+            for (auto byte : legacy) r.expect(byte);
+        } else database_header(r, 0xc2);
+    }
+    auto count = r.records(r.word());
+    if (project && count != project->size()) r.fail("Database/project mismatch");
+    auto result = project ? std::move(*project) : std::vector<Table>(count);
+    for (size_t idx = 0; idx < result.size(); ++idx) {
+        auto& t = result[idx];
         if (r.word() != 0xfffffffeu) r.fail("Invalid table header");
         const auto kind = r.word();
+        t.row_mode = kind;
+        if (kind == 2 && idx > 0) t.linked_state = int(idx - 1);
         if (kind >= 20000 && kind < 30000) t.linked_table = int(kind - 20000);
-        t.fields = r.args(r.records(r.word()));
+        if (kind >= 30000 && kind < 40000) t.linked_state = int(kind - 30000);
+        const auto field_count = r.records(r.word());
+        if (kind == 120000) r.text(); // WOLF 3.50+ CSV/external table path
+        t.fields = r.args(field_count);
         uint32_t numeric = 0, strings = 0;
         for (auto id : t.fields) {
             if (id >= 1000 && id < 2000) ++numeric;
@@ -312,25 +366,54 @@ std::vector<Table> tables(const fs::path& data, const std::string& base, bool co
             for (uint32_t i = 0; i < strings; ++i) row.push_back(r.text());
         }
     }
-    r.expect(compressed ? 196 : 194);
+    r.expect(version);
     if (r.left()) r.fail("Unexpected table trailer");
     return result;
 }
 
+std::vector<Table> tables(const fs::path& data, const std::string& base) {
+    if (base != "BasicData/SysDatabase" && !fs::exists(data / (base + ".dat"))) return {};
+    const auto path = asset(data, base + ".dat", ".dat");
+    if (!fs::exists(data / (base + ".project"))) return read_tables(path, std::nullopt);
+    return read_tables(path, project_tables(asset(data, base + ".project", ".project")));
+}
+
 std::vector<Common> common_events(const fs::path& data) {
-    constexpr uint8_t prefix[] = {0,'W',0,0,'O','L','U','F','C',0,0x93};
-    auto bytes = unpack(asset(data, "BasicData/CommonEvent.dat", ".dat"), prefix);
-    Reader r(bytes);
+    constexpr uint8_t prefix_93[] = {0,'W',0,0,'O','L','U','F','C',0,0x93};
+    constexpr uint8_t prefix_cc[] = {0,'W',0,0,'O','L','U','F','C',0,0xcc};
+    constexpr uint8_t legacy_prefix[] = {0,'W',0,0,'O','L',0,'F','C',0,0x8f};
+    if (!fs::exists(data / "BasicData/CommonEvent.dat")) return {};
+    const auto path = asset(data, "BasicData/CommonEvent.dat", ".dat");
+    auto raw_bytes = raw_database(path);
+    if (raw_bytes.size() < sizeof(legacy_prefix))
+        throw std::runtime_error("Truncated common event header");
+    const bool legacy = std::equal(raw_bytes.begin(), raw_bytes.begin() + sizeof(legacy_prefix),
+                                   std::begin(legacy_prefix));
+    const bool ver_93 = std::equal(raw_bytes.begin(), raw_bytes.begin() + sizeof(prefix_93),
+                                   std::begin(prefix_93));
+    const bool ver_cc = std::equal(raw_bytes.begin(), raw_bytes.begin() + sizeof(prefix_cc),
+                                   std::begin(prefix_cc));
+    if (!legacy && !ver_93 && !ver_cc)
+        throw std::runtime_error("Invalid or unsupported header: CommonEvent.dat");
+    auto bytes = legacy ? std::move(raw_bytes) : decompress_lz4_tail(raw_bytes, sizeof(prefix_93));
+    Reader r(bytes, !legacy); // Both 0x93 and 0xcc include the per-command extension length.
+    if (legacy) r.take(sizeof(legacy_prefix));
     std::vector<Common> result;
     for (auto n = r.records(r.word()); n; --n) {
         r.expect(0x8e);
         Common c;
         c.id = r.word();
-        r.take(9); // trigger and condition
+        c.trigger = r.byte();
+        c.condition_address = std::bit_cast<std::int32_t>(r.word());
+        c.condition_value = std::bit_cast<std::int32_t>(r.word());
         c.numeric = r.byte();
         c.strings = r.byte();
         c.name = r.text();
-        for (auto k = r.records(r.word()); k; --k) c.program.push_back(r.command());
+        for (auto k = r.records(r.word()); k; --k) {
+            auto cmd = r.command();
+            cmd.source_index = c.program.size();
+            c.program.push_back(std::move(cmd));
+        }
         r.text();
         r.text(); // memo
         r.expect(0x8f);
@@ -344,47 +427,134 @@ std::vector<Common> common_events(const fs::path& data) {
         for (int i = 0; i < 100; ++i) r.text();
         r.expect(0x91);
         r.text();
-        r.expect(0x92);
-        r.text();
-        c.result = std::bit_cast<std::int32_t>(r.word());
-        r.expect(0x92);
+        const auto tail = r.byte();
+        if (tail == 0x92) {
+            r.text();
+            c.result = std::bit_cast<std::int32_t>(r.word());
+            r.expect(0x92);
+        } else if (tail == 0x91) {
+            c.result = -1;
+        } else {
+            r.fail("Unexpected common event tail marker");
+        }
         result.push_back(std::move(c));
     }
-    r.expect(0x92);
+    r.expect(legacy ? 0x8f : 0x92);
     if (r.left()) r.fail("Unexpected common event trailer");
     return result;
 }
 } // namespace
 
 GameData::GameData(const fs::path& data)
-    : user(tables(data, "BasicData/DataBase", true)),
-      state(tables(data, "BasicData/CDataBase", false)),
-      system(tables(data, "BasicData/SysDatabase", true)), common(common_events(data)) {
-    // Variable tables linked to a user table can have fewer physical rows.
-    for (auto& t : state) {
-        if (t.linked_table < 0 || t.numbers.empty()) continue;
-        const auto count = user.at(t.linked_table).numbers.size();
-        if (count > t.numbers.size()) {
-            if (count > 1000000 / std::max<size_t>(1, t.fields.size()))
-                throw std::runtime_error("Linked table too large");
-            t.numbers.resize(count, Args(t.numbers.front().size()));
-            t.strings.resize(count, std::vector<std::string>(t.strings.front().size()));
+    : user(tables(data, "BasicData/DataBase")),
+      state(tables(data, "BasicData/CDataBase")),
+      system(tables(data, "BasicData/SysDatabase")), common(common_events(data)) {
+    // Resolve links before growing any rows. A variable table can refer
+    // to another variable table declared later in the same file.
+    std::vector<size_t> counts(state.size());
+    std::vector<uint8_t> marks(state.size());
+    for (size_t i = 0; i < state.size(); ++i) {
+        std::vector<size_t> chain;
+        size_t count = 0;
+        for (size_t j = i; ; ) {
+            if (j >= state.size() || marks[j] == 1)
+                throw std::runtime_error("Invalid variable database link");
+            if (marks[j] == 2) { count = counts[j]; break; }
+            chain.push_back(j);
+            marks[j] = 1;
+            const auto& table = state[j];
+            if (table.linked_state >= 0) {
+                j = size_t(table.linked_state);
+                continue;
+            }
+            if (table.linked_table >= 0) count = user.at(table.linked_table).numbers.size();
+            break;
         }
+        for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+            count = std::max(count,state[*it].numbers.size());
+            counts[*it] = count;
+            marks[*it] = 2;
+        }
+    }
+    size_t remaining = 1000000;
+    for (size_t i = 0; i < state.size(); ++i) {
+        auto& t = state[i];
+        const auto extra = counts[i] - t.numbers.size();
+        if (!extra) continue;
+        const auto fields = std::max<size_t>(1,t.fields.size());
+        if (extra > remaining / fields) throw std::runtime_error("Linked tables too large");
+        remaining -= extra * fields;
+        const auto strings = size_t(std::count_if(t.fields.begin(),t.fields.end(),
+                                                   [](int key) { return key >= 2000; }));
+        Args defaults(t.fields.size()-strings);
+        if (t.defaults.size() == t.fields.size()) {
+            for (size_t field=0; field<t.fields.size(); ++field)
+                if (t.fields[field] < 2000) defaults.at(t.fields[field]-1000) = t.defaults[field];
+        }
+        t.numbers.resize(counts[i],defaults);
+        t.strings.resize(counts[i],std::vector<std::string>(strings));
     }
 }
 
-std::vector<std::string> map_paths(const fs::path& path) {
-    const auto data = unpack(path, db_prefix);
-    Reader r(data);
-    if (!r.word() || r.args(3) != Args{-2, 0, 8} ||
-        r.args(8) != Args{2000, 1000, 1001, 1002, 1003, 2001, 2002, 2003})
-        r.fail("Unsupported map table schema");
-    std::vector<std::string> paths;
-    for (auto n = r.records(r.word()); n; --n) {
-        r.take(16);
-        paths.push_back(r.text());
-        for (int i = 0; i < 3; ++i) r.text();
+std::vector<Table> system_tables(const fs::path& path) {
+    return read_tables(path, std::nullopt);
+}
+
+Startup read_startup(const fs::path& data, const std::vector<Table>& system) {
+    if (system.size() <= 7 || system[7].numbers.empty() || system[7].numbers[0].size() < 3)
+        throw std::runtime_error("Missing startup position in SysDatabase table 7");
+    const auto& pos = system[7].numbers[0];
+    if (pos[0] < 0 || size_t(pos[0]) >= system[0].strings.size() ||
+        system[0].strings[pos[0]].empty() || pos[1] < 0 || pos[2] < 0)
+        throw std::runtime_error("Invalid initial map or position");
+    const auto bytes = raw_database(asset(data, "BasicData/Game.dat", ".dat"));
+    Reader r(bytes);
+    for (auto b : {0,87,0,0,79,76,0,70,77}) r.expect(uint8_t(b));
+    const auto encoding = r.byte();
+    if (encoding != 0 && encoding != 0x55) r.fail("Unsupported game header");
+    auto config = r.take(r.word());
+    std::string hero;
+    const auto strings = r.records(r.word());
+    for (uint32_t i = 0; i < strings; ++i) {
+        if (i == 7) hero = r.text();
+        else r.take(r.word());
     }
-    return paths; // later tables are outside the supported subset
+    r.take(8);
+    auto count = r.records(r.word());
+    auto words = r.take(count * 2);
+    // Older games predate explicit size words. Use the legacy display mode.
+    int width = 0, height = 0;
+    if (count >= 18) {
+        width = words[32] | (words[33] << 8);
+        height = words[34] | (words[35] << 8);
+    } else if (config.size() > 8 && config[8] <= 1) {
+        width = 320 << config[8];
+        height = 240 << config[8];
+    }
+    if (!width || !height || width > 8192 || height > 8192) r.fail("Unsupported game resolution");
+    const int version = count > 18 ? words[36] | (words[37] << 8) : 0;
+    if (config.size() < 8 || (config[0] != 16 && config[0] != 32 && config[0] != 40 && config[0] != 48) ||
+        (config[1] != 4 && config[1] != 8) || (config[7] != 3 && config[7] != 5))
+        r.fail("Unsupported game sprite geometry");
+    Startup startup{system[0].strings[pos[0]][0], pos[1], pos[2], width, height, version, pos[0],
+                    config[0], config[1], config[7], std::move(hero)};
+    if (count >= 15) {
+        for (size_t i = 0; i < startup.hero_speeds.size(); ++i) {
+            const auto offset = 2 + 4*i;
+            startup.hero_speeds[i] = words[offset] | (words[offset+1] << 8);
+            startup.event_speeds[i] = words[offset+2] | (words[offset+3] << 8);
+        }
+    }
+    if (config.size() > 8 && config[8] == 0) startup.step_width = 1;
+    return startup;
+}
+
+std::vector<std::string> map_paths(const fs::path& path) {
+    auto tables = system_tables(path);
+    if (tables.empty() || tables[0].fields.empty() || tables[0].fields.front() != 2000)
+        throw std::runtime_error("Unsupported map table schema");
+    std::vector<std::string> paths;
+    for (auto& row : tables[0].strings) paths.push_back(std::move(row.at(0)));
+    return paths;
 }
 } // namespace wolf

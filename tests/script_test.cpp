@@ -1,5 +1,8 @@
 #include "world.hpp"
+#include "map_scene.hpp"
 #include <iostream>
+#include <fstream>
+#include <random>
 #include <source_location>
 #include <stdexcept>
 #include <utility>
@@ -11,10 +14,325 @@ void require(bool ok, std::source_location location = std::source_location::curr
 }
 
 void test(const fs::path& root) {
+    // A false first branch must not leak its image into the selected block.
+    std::vector<Table> system(14);
+    system[12].numbers = {{11,22,33}, {99,88,77}};
+    system[13].numbers = {{-7,13,2}};
+    system[13].strings = {{"sky.png"}};
+    Event startup{8, "boot", 0, 0, {Page{}}};
+    auto& page = startup.pages.front();
+    page.trigger = 1;
+    page.commands = {
+        {121,0,{1100003,1,0,0}}, {121,0,{9000061,0,0,0}},
+        {121,0,{9000007,1,0,0}}, {121,0,{9000004,55,0,0}}, {180,0,{8}},
+        {140,0,{0x2000000,0,0,0,87,95,0},{"BGM/theme.ogg"}},
+        {140,0,{0x00ffff10,0,0,0}},
+        {111,0,{2,1100003,0,2,1100003,1,2}},
+        {401,0,{1}}, {150,1,{0,1,0,1,1,1,255,0,0,100,0},{"wrong.png"}},
+        {401,0,{2}}, {150,1,{0x3100,2,20,1,1,1,255,40,50,100,0},{"actual.png"}},
+        {499,0}, {102,0,{2},{"first",R"(\c[\self[3]]second)"}},
+        {401,0,{2}}, {111,1,{17,1100003,0,2}}, {401,1,{1}},
+        {130,2,{-1,0,0,99}}, {420,1}, {101,2,{},{"locked"}}, {499,1},
+        {401,0,{3}}, {499,0}
+    };
+    const auto title = World::title_event(startup, system);
+    require(title.sounds.size() == 2 && title.sounds[0].frame == 8);
+    require(title.sounds[0].channel == SoundChannel::music && title.sounds[0].pitch == 95 &&
+            title.sounds[0].volume == 87 && title.sounds[0].file == "BGM/theme.ogg");
+    require(title.sounds[1].channel == SoundChannel::ambience && title.sounds[1].file.empty());
+    require(title.initial_pictures.size() == 1 && title.initial_pictures[0].file == "actual.png");
+    const auto& layer = title.initial_pictures[0];
+    require(layer.start == 8 && layer.duration == 20 && layer.anchor == 3 && layer.blend == 1);
+    require(title.choices[0].commands.size() == 1 && title.choices[0].commands[0].opcode == 101);
+    require(title.selection == 1 && title.menu_y == 55 && title.choices[1].label == "second");
+    require(title.choices[1].color == 0x63584d && title.fog.file == "sky.png");
+    require(title.fog.speed_x == -7 && title.fog.speed_y == 13 && title.fog.blend == 2);
+
+    Event caller{9,"caller",0,0,{Page{}}};
+    caller.pages.front().trigger = 1;
+    caller.pages.front().commands = {{210,0,{500012,0}},{101,0,{},{"returned"}}};
+    Common nested{12,"nested",0,0,-1,{
+        {180,0,{1}},{151,0,{0x1000000,4}},{121,0,{9000003,-800,0,0}},
+        {102,0,{2},{"one","two"}},{401,0,{2}},{101,1,{},{"first"}},
+        {401,0,{3}},{101,1,{},{"second"}},{499,0}}};
+    auto nested_title = World::title_event(caller,system,{nested});
+    require(nested_title.choices.size() == 2 && nested_title.menu_frame == 1);
+    require(nested_title.deferred.empty() && nested_title.menu_x == -800);
+    auto chosen = World::choose_title(nested_title,1);
+    require(chosen.message == "second");
+    chosen.interact();
+    require(chosen.message == "returned");
+    // The foreground call stack must resume only once after a parallel 105.
+    // A second interrupt in the same pulse cannot dismiss the new message.
+    {
+        Event timer{43,"timer",0,0,{Page{}}};
+        timer.pages.front().trigger = 2;
+        timer.pages.front().commands = {{180,0,{2}}, {105,0}, {105,0}, {180,0,{30}}};
+        auto timed = World::title_event(caller,system,{nested},{timer});
+        auto interrupted = World::choose_title(timed,1);
+        interrupted.advance_title(1);
+        require(interrupted.message == "second");
+        interrupted.advance_title(2,10);
+        require(!interrupted.unsupported && interrupted.parallel_issues.empty() &&
+                interrupted.message == "returned" && interrupted.current_event() == caller.id);
+        interrupted.interact();
+        require(!interrupted.talking());
+
+        Common timer_task{44,"timer",0,0,-1,{{105,0},{180,0,{30}}},3};
+        auto immediate = caller;
+        immediate.pages.front().commands = {
+            {102,0,{1},{"ok"}},{401,0,{2}}, {101,1,{},{"<C>first"}},
+            {180,1,{3}}, {105,1}, {101,1,{},{"next"}}, {499,0}};
+        auto waiting = World::choose_title(World::title_event(immediate,system,{timer_task}),0);
+        require(waiting.message_centered);
+        waiting.advance_title(1);
+        require(waiting.waiting() && waiting.message.empty() && !waiting.message_centered);
+        waiting.advance_title(3);
+        require(waiting.message.empty() && waiting.waiting());
+        waiting.advance_title(4);
+        require(!waiting.unsupported && waiting.parallel_issues.empty() && waiting.message == "next");
+        timer_task.program = {{105,0,{1}}};
+        auto invalid = World::choose_title(World::title_event(immediate,system,{timer_task}),0);
+        invalid.advance_title(1);
+        require(invalid.parallel_issues.size() == 1 && invalid.parallel_issues[0].opcode == 105 &&
+                invalid.message == "first");
+        timer_task.program = {{105,0}};
+        immediate.pages.front().commands = {
+            {102,0,{1},{"ok"}},{401,0,{2}}, {123,1,{2000000,0x90}},
+            {101,1,{},{"confirmed"}}, {499,0}};
+        auto key = World::choose_title(World::title_event(immediate,system,{timer_task}),0);
+        key.advance_title(4);
+        require(key.awaiting_key() && key.parallel_issues.empty());
+        key.press(10);
+        require(key.message == "confirmed");
+    }
+    Event cursor{42,"cursor",0,0,{Page{}}};
+    cursor.pages.front().trigger = 2;
+    cursor.pages.front().commands = {{210,0,{500013,0}}};
+    Common art{13,"draw",0,0,-1,{
+        {150,0,{0,8,0,1,1,1,255,9000020,0,100,0},{"cursor.png"}},
+        {180,0,{1}}}};
+    auto dynamic = World::title_event(caller,system,{nested,art},{cursor});
+    std::unique_ptr<World> live;
+    World::update_menu(dynamic,live,0,2);
+    require(live && live->layers().size() == 1 && live->layers()[0].x == 0);
+    World::update_menu(dynamic,live,1,5);
+    require(live->layers()[0].x == 1 && live->current_event() == caller.id);
+    auto resumed = World::choose_title(dynamic,1,5,std::move(live));
+    require(resumed.message == "second" && resumed.layers()[0].x == 1);
+    require(dynamic.continuation->title_frame() == 1 && dynamic.initial_pictures.size() == 1);
+    require(dynamic.initial_pictures[0].x == -1 && dynamic.continuation->layers()[0].x == -1);
+    auto blackout = caller;
+    blackout.pages[0].commands = {
+        {140,0,{0x2000000,0,0,0,100,90,0},{"music.mp3"}},
+        {151,0,{0x1000000,8}},{102,0,{1},{"go"}},{401,0,{2}},
+        {151,1,{0,3}},{180,1,{3}},{160,1,{-1,0x1000a}},{161,1},
+        {151,1,{0x646464,0}},{180,1,{4}},{162,1},{101,1,{},{"done"}},{499,0}};
+    auto fade_menu = World::title_event(blackout,system);
+    require(fade_menu.sounds.size() == 1 && fade_menu.sounds[0].pitch == 90);
+    auto hold = World::choose_title(fade_menu,0);
+    hold.advance_title(4);
+    require(!hold.unsupported && hold.title_tone()[0] == 0 && hold.effects.screen_tone()[0] == 100);
+    hold.advance_title(8);
+    require(hold.title_tone()[0] == 100 && hold.message == "done");
+
+    // A selected branch resumes the real stack at the original indent.
+    // The call can schedule pictures, return into the branch, then wait for a key.
+    Event show{15,"screen",0,0,{Page{}}};
+    show.pages[0].trigger = 1;
+    show.pages[0].commands = {
+        {121,0,{1100000,7,0,0}},
+        {150,0,{0,10,20,1,1,1,255,0,0,100,0},{"boot.png"}},
+        {102,0,{2},{"one","two"}}, {401,0,{2}}, {999,1},
+        {401,0,{3}}, {210,1,{500050,0}}, {123,1,{1100001,0x90}},
+        {499,0}, {101,0,{}, {R"(\self[0] \self[1] \v[2])"}}
+    };
+    auto menu = World::title_event(show,system,{{50,"fade",0,0,-1,{
+        {150,0,{2,10,6}}, {180,0,{4}}, {121,0,{2000002,45,0,0}},
+        {150,0,{0,9,0,1,1,1,255,0,0,100,0,0,33554432,4,0,100,100,100},{"next.png"}}
+    }}});
+    auto vm = World::choose_title(menu,1,20);
+    require(vm.waiting() && vm.layers().front().alpha(0) == 255);
+    vm.advance_title(3,10);
+    require(vm.layers().front().alpha(3) == 127 && !vm.awaiting_key());
+    vm.advance_title(6);
+    require(vm.awaiting_key() && vm.layers().empty());
+    vm.advance_title(8,11);
+    require(vm.awaiting_key() && vm.layers().size() == 1 && vm.layers()[0].file == "next.png");
+    vm.advance_title(9,10);
+    require(vm.message == "7 10 45" && !vm.unsupported);
+    auto other = World::choose_title(menu,0);
+    require(other.unsupported == 999 && other.layers().front().file == "boot.png");
+
+    // Window dimensions are display pixels, not the sprite sheet grid.
+    auto window = World::title_event(show,system,{{50,"dialog",0,0,-1,{
+        {150,0,{0x1030,20,0,70,50,1,255,40,30,100,0},{"skin.png"}},
+        {150,0,{0x1020,21,0,1,1,1,255,40,30,100,0},{R"(\E\f[15]text)"}}
+    }}});
+    auto dialog = World::choose_title(window,1);
+    require(!dialog.unsupported && dialog.layers().size() == 3);
+    const auto& skin = dialog.layers()[1];
+    require(skin.window_width == 70 && skin.window_height == 50 && skin.columns == 1);
+    const auto& caption = dialog.layers()[2];
+    require(caption.outline && caption.font_size == 15 && caption.text == "text");
+    // Formatting can arrive via a string variable. Expand numeric parameters
+    // before reading style and positioning commands.
+    auto labels = World::title_event(show,system,{{50,"labels",0,0,-1,{
+        {121,0,{1600017,11,0,0}}, {121,0,{1600018,9,0,0}},
+        {122,0,{1600007,0},{R"(\-[1]<C>\E\space[0]\f[\cself[17]]name)"}},
+        {150,0,{0x1020,20,0,1,1,1,255,0,0,100,0},{R"(\cself[7])"}},
+        {150,0,{0x2020,21,0,1,1,1,255,0,0,100,0},
+            {R"(\f[\cself[17]]\EHP\ax[44]
+<R>\-[1]\f[\cself[18]]\ay[0]\my[-2]60\my[2])"}}
+    }}});
+    auto hud = World::choose_title(labels,1);
+    require(!hud.unsupported && hud.layers().size() == 3);
+    const auto& name = hud.layers()[1];
+    require(name.text == "name" && name.font_size == 11 && name.outline && name.centered);
+    require(hud.layers()[2].text == "HP\n60");
+    const auto& stats = hud.layers()[2];
+    require(stats.caption_width == 44 && stats.caption_height == 11 &&
+            stats.rows_text[1].align == 2 && stats.rows_text[1].spacing == -1 &&
+            stats.rows_text[1].size == 9 && stats.rows_text[1].y == -2);
+    auto credit_title = World::title_event(show,system,{{50,"scroll",0,0,-1,{
+        {150,0,{0x1020,22,0,1,1,1,255,0,0,100,0},
+            {R"(<C>\space[0]\m[18]\c[1]name\c[0]
+\m[50]
+role)"}}
+    }}});
+    auto credits = World::choose_title(credit_title,1);
+    const auto& roll = credits.layers().back();
+    require(!credits.unsupported && roll.text == "name\n\nrole" &&
+            roll.rows_text.at(2).y == 68 && roll.caption_height == 78);
+    require(roll.rows_text.front().color == 0x63584d && roll.rows_text.back().color == 0x0b1621);
+    const WindowAxis axis(9,70);
+    require(axis.sample(0) == 0 && axis.sample(2) == 2 && axis.sample(3) == 3 &&
+            axis.sample(35) == 4 && axis.sample(67) == 6 && axis.sample(69) == 8);
+    require(WindowAxis(9,6).sample(3) == 6);
+    require(WindowAxis(9,5).border == 2 && WindowAxis(9,5).sample(4) == 8);
+    bool rejected = false;
+    try { WindowAxis invalid(9,0); } catch (const std::invalid_argument&) { rejected = true; }
+    require(rejected);
+
+    auto slide = World::title_event(show,system,{{50,"slide",0,0,-1,{
+        {122,0,{1600009,0},{"box.png"}},
+        {150,0,{0x1040,20,6,70,50,1,240,30,60,100,0,1600009}},
+        {150,0,{0x400f01,20,4,0,0,-1000000,-1000000,50,20,-1000000,-1000000,0,16777216}},
+        {150,0,{0x400f01,20,2,0,0,-1000000,-1000000,20,10,-1000000,-1000000,0,16777216,2}}
+    }}});
+    auto moving = World::choose_title(slide,1);
+    moving.advance_title(2);
+    require(!moving.unsupported && moving.layers().size()==2);
+    const auto& box = moving.layers().back();
+    require(box.file=="box.png" && box.window_width==70 && box.x==40 && box.y==40 && box.alpha(2)==80);
+    moving.advance_title(3);
+    require(box.x==30 && box.y==25 && box.alpha(3)==120);
+    moving.advance_title(6);
+    require(box.x==20 && box.y==10 && box.alpha(6)==240);
+
+    // A queued frame switch and tint keep the atlas, anchor and opacity clock.
+    auto cells = World::title_event(show,system,{{50,"cells",0,0,-1,{
+        {150,0,{0x1000,20,8,3,2,1,240,30,60,100,0},{"sheet.png"}},
+        {150,0,{0x411001,20,0,0,0,2,-1000000,0,0,-1000000,-1000000,0,16777216}},
+        {150,0,{0x410001,20,0,0,0,6,-1000000,0,0,-1000000,-1000000,0,16777216,2}},
+        {150,0,{0x410f01,20,4,0,0,-1000000,-1000000,0,0,-1000000,-1000000,0,33554432,2,0,20,40,60}}
+    }}});
+    auto swap = World::choose_title(cells,1);
+    require(!swap.unsupported && swap.layers().back().pattern == 2);
+    swap.advance_title(4);
+    const auto& sheet = swap.layers().back();
+    require(sheet.pattern == 6 && sheet.anchor == 1 && sheet.alpha(4) == 120 &&
+            sheet.x == 30 && sheet.y == 60 && sheet.tone == std::array<int,3>{60,70,80});
+    swap.advance_title(8);
+    require(sheet.tone == std::array<int,3>{20,40,60} && sheet.alpha(8) == 240);
+
+    // Older picture commands store RGB percentages in one word before the delay.
+    auto packed = World::title_event(show,system,{{50,"packed",0,0,-1,{
+        {150,0,{0x1000,20,0,2,1,1,255,3,4,100,0,0,0x503214},{"sheet.png"}},
+        {150,0,{0xf01,20,0,0,0,2,255,3,4,-1000000,0,0,0x646464,3}}
+    }}});
+    auto legacy = World::choose_title(packed,1);
+    require(!legacy.unsupported && legacy.layers().back().tone == std::array<int,3>{20,50,80});
+    legacy.advance_title(2);
+    require(legacy.layers().back().pattern == 1);
+    legacy.advance_title(3);
+    require(legacy.layers().back().pattern == 2 &&
+            legacy.layers().back().tone == std::array<int,3>{100,100,100});
+
+    // An erase may retain the editor's relative-coordinate bit after a
+    // picture move. Its operands are still just an ID and a duration.
+    auto erase = World::title_event(show,system,{{50,"erase",0,0,-1,{
+        {150,0,{0x10f02,10,6}}
+    }}});
+    auto fade = World::choose_title(erase,1,20);
+    fade.advance_title(3);
+    require(!fade.unsupported && fade.layers().front().alpha(3) == 127);
+    fade.advance_title(6);
+    require(fade.layers().empty());
+
+    auto delayed = World::title_event(show,system,{{50,"cancel",0,0,-1,{
+        {150,0,{0,11,0,1,1,1,255,0,0,100,0},{"left.png"}},
+        {150,0,{0,12,0,1,1,1,255,0,0,100,0},{"right.png"}},
+        {150,0,{0x1000002,10,0,5,0,12}},
+        {150,0,{3,11}}
+    }}});
+    auto cancel = World::choose_title(delayed,1);
+    cancel.advance_title(6);
+    require(!cancel.unsupported && cancel.layers().size() == 1 && cancel.layers()[0].id == 11);
+
+    // A parallel event can fade a range during a wait before the menu.
+    Event fade_boot{17,"fade",0,0,{Page{}}};
+    fade_boot.pages.front().trigger = 1;
+    fade_boot.pages.front().commands = {
+        {150,0,{0,10,0,1,1,1,255,0,0,100,0},{"first.png"}},
+        {150,0,{0,11,0,1,1,1,255,0,0,100,0},{"last.png"}},
+        {180,0,{5}}, {102,0,{1},{"ok"}}, {401,0,{2}}, {499,0}
+    };
+    auto fading = World::title_event(fade_boot,system,{{18,"cleanup",0,0,-1,{
+        {180,0,{1}}, {150,0,{0x1000002,10,3,0,6579300,10}}, {180,0,{10}}
+    },3}});
+    require(fading.parallel_issues.empty() && fading.initial_pictures.size() == 1 &&
+            fading.initial_pictures.front().id == 11);
+
+    // Each parallel event owns its own clock and call locals. The payload
+    // written through a named slot must also be visible to a numbered read.
+    Event boot{32,"clock",0,0,{Page{}}};
+    auto& boot_page = boot.pages.front();
+    boot_page.trigger = 1;
+    boot_page.commands = {
+        {180,0,{3}}, {221,0,{1100001,7,2000051,0}},
+        {221,0,{1100002,8,2000051,0}}, {221,0,{3000008,7,3000004,0}},
+        {102,0,{2},{R"(\self[1] \self[2] \s[8])", R"(\v[34])"}},
+        {401,0,{2}}, {401,0,{3}}, {499,0}
+    };
+    std::vector<Common> tasks{
+        {11,"writer",0,0,-1,{
+            {122,0,{1600005,0},{"Save/SaveData07.sav"}},
+            {121,0,{1600000,42,0,0}}, {180,0,{2}},
+            {222,0,{1600000,1600005,2000051,0}},
+            {122,0,{1600006,0},{"named"}}, {222,0,{1600006,7,3000004,0}},
+            {121,0,{9000007,1,0,0}},
+        },0x22,2000000,0},
+        {12,"counter",0,0,-1,{{121,0,{1600000,1,0,256}},{121,0,{2000034,1600000,0,0}}},0x23},
+        {13,"inactive",0,0,-1,{{121,0,{9000007,0,0,0}}},0x22,2000000,1},
+        {14,"late",0,0,-1,{{180,0,{3}},{121,0,{9000007,0,0,0}}},0x23},
+        {15,"unknown",0,0,-1,{{111,0,{1,0,0,2}}, {401,0,{1}},
+            {999,1,{1234},{},std::nullopt,2}, {499,0}},0x23}
+    };
+    const auto result = World::title_event(boot, system, tasks);
+    require(result.selection == 1 && result.choices[0].label == "42 0 named");
+    require(result.choices[1].label == "3");
+    require(result.parallel_issues.size() == 1 && result.parallel_issues[0].common_id == 15 &&
+            result.parallel_issues[0].opcode == 999 && result.parallel_issues[0].pc == 2 &&
+            result.parallel_issues[0].args == Args{1234});
+
     // Use the sample only to initialize the map and database. All programs below
     // are synthetic, installed into one adjacent event in memory.
     auto data = root / "Data";
     World w(data, transfer(data, {-1, 1, 1, 1}));
+    // The sample stores fewer temporary status rows than party records.
+    require(w.db.state.at(17).linked_state == 0);
+    require(w.db.state.at(17).numbers.size() == w.db.state.at(0).numbers.size());
     Event event{0, "test", 1, 2, {Page{}}};
     w.place.map.events = {event};
     auto run = [&](std::vector<Command> program) {
@@ -23,6 +341,36 @@ void test(const fs::path& root) {
         w.interact();
     };
     constexpr int count = 2000000;
+    // A script converts a logical width to absolute pen coordinates using Sys119.
+    {
+        auto scaled = World::choose_title(read_title(data), 0);
+        scaled.dismiss();
+        scaled.player = {1,1};
+        scaled.facing = Facing::down;
+        scaled.place.map.events = {event};
+        scaled.place.map.events.front().pages.front().commands = {
+            {121,0,{count,42,9000119,8192}},
+            {150,0,{0x20,1,0,1,1,1,255,0,0,100,0},{R"(label\ax[\v[0]]
+<R>\ay[4]10)"}},
+            {101,0,{}, {R"(\v[0])"}}
+        };
+        scaled.interact();
+        require(!scaled.unsupported && scaled.message == "84" && !scaled.layers().empty());
+        const auto& scaled_label = scaled.layers().back();
+        require(scaled_label.caption_width == 42 && scaled_label.rows_text.at(1).y == 2);
+    }
+    run({{121,0,{count,100,0,0,0,0,0}},{101,0,{}, {R"(\v[0])"}}});
+    require(w.message == "100");
+    run({{121,0,{count,100,0,0,0,1,0}}});
+    require(w.unsupported == 121);
+    run({{121,0,{count,6,0,0x10000,2}},{121,0,{count+1,2,0,0x100}},
+         {121,0,{count,-3,0,0x10300,1}},{121,0,{count,2,0,0x10400,2}},
+         {101,0,{}, {R"(\v[0] \v[1] \v[2])"}}});
+    require(w.message == "-9 -12 3");
+    run({{121,0,{count+1,2147483647,0,4}},{121,0,{count,2,0,0x10300,1}}});
+    require(w.unsupported == 121);
+    run({{101,0,{}, {R"(\v[0])"}}});
+    require(w.message == "-9");
     run({
         {121, 0, {count, 3, 0, 0}},
         {179, 0, {0}}, {999, 1}, {498, 0},
@@ -42,6 +390,82 @@ void test(const fs::path& root) {
     require(w.waiting() && w.message.empty());
     w.update(100); // 3 initial + 3 increments, six frames at 60 Hz
     require(w.message == "done" && !w.unsupported);
+
+    // Basic key waits yield without consuming the next instruction or time.
+    run({{123,0,{count,0x21}}, {123,0,{count+1,0xb0}},
+         {123,0,{count+2,0x87}}, {101,0,{}, {R"(\v[0] \v[1] \v[2])"}}});
+    require(w.waiting() && !w.unsupported);
+    w.update(150);
+    require(w.waiting() && w.message.empty());
+    w.press(4);
+    require(w.waiting() && w.message.empty());
+    w.press(11);
+    require(w.waiting() && w.message.empty());
+    w.press(8);
+    require(!w.waiting() && w.message == "0 11 8");
+    run({{124,0,{count,0x3000,0}}, {121,0,{count+1,999995,10,1}},
+         {121,0,{count+2,-999995,-10,1}}, {101,0,{}, {R"(\v[0] \v[1] \v[2])"}}});
+    require(w.message == "1 999999 -999999");
+    run({{150,0,{0x1020,2,0,1,1,1,255,0,0,100,0},{"a"}},
+         {150,0,{0x1020,3,0,1,1,1,255,0,0,100,0},{"b"}},
+         {150,0,{0x1000032,1,0,0,0,2}}, {101,0,{},{"after"}}});
+    require(w.message == "after" && w.pictures.size() == 1 && w.pictures.contains(3));
+
+    // 10AABBBBCC addresses use the field order, not the numeric column order.
+    Table mixed;
+    mixed.fields = {2000,1001,1000};
+    mixed.numbers = {{0,0},{2,3}};
+    mixed.strings = {{"zero"},{"one"}};
+    mixed.name = "mixed";
+    mixed.row_names = {"a","b"};
+    mixed.field_names = {"label","a","b"};
+    w.db.state.push_back(mixed);
+    run({{250,0,{0,1,0,0x10002},{"","mixed"}}});
+    require(!w.unsupported && w.db.state.back().strings[1][0].empty());
+    run({{250,0,{0,0,0,0x70002},{"text","mixed","b","label"}}});
+    require(!w.unsupported && w.db.state.back().strings[1][0] == "text");
+    run({{250,0,{0,1,0,0x10012},{"!","mixed"}}});
+    require(!w.unsupported && w.db.state.back().strings[1][0] == "text!");
+    run({{250,0,{0,1,1,0x10002},{"oops","mixed"}}});
+    require(w.unsupported == 250);
+    w.db.state.pop_back();
+    w.db.user.resize(std::max<size_t>(w.db.user.size(), 90));
+    w.db.user[89] = mixed;
+    w.db.system.resize(std::max<size_t>(w.db.system.size(), 90));
+    w.db.system[89] = mixed;
+    // Database references use logical field order, including mixed text and
+    // numeric columns. The inner numeric reference selects a row.
+    run({{121,0,{count,1,0,0}},
+         {101,0,{}, {R"(\udb[89] \sdb[89:1] \udb[89:\v[0]:1] \sdb[89:1:0] \sys[119])"}}});
+    require(!w.unsupported && w.message == "mixed b 3 one 2");
+    run({{101,0,{}, {R"(\cdb[0:12:4] \udb[89:1:2] \udb[89:999:1] \udb[89::0])"}}});
+    require(!w.unsupported && w.message == R"(5 2 \udb[89:999:1] \udb[89::0])");
+    require(!mixed.numeric_cell(1,0) && !mixed.numeric_cell(2,1) && !mixed.numeric_cell(0,3));
+    run({{122,0,{9900007,0},{"test"}}, {101,0,{}, {R"(\sysS[7] \v[\udb[89:0:1]])"}}});
+    require(!w.unsupported && w.message == "test 1");
+    run({{122,0,{3000001,0},{std::string(65536,'x')}}, {122,0,{3000002,0},{R"(\s[1]!)"}}});
+    require(w.unsupported == 122);
+    run({{121,0,{count,1089000101,0,4}}, {121,0,{count,71,0,16}},
+         {121,0,{count+1,count,1,32}}, {250,0,{89,1,0,0x1100,3000001}},
+         {101,0,{}, {R"(\v[1] \s[1])"}}});
+    require(w.message == "72 one" && w.db.user[89].numbers[1][1] == 71);
+    run({{122,0,{3000001,0},{"a"}}, {122,0,{3000001,256},{":"}},
+         {250,0,{89,1,0,0x1110,3000001}}, {101,0,{}, {R"(\s[1])"}}});
+    require(w.message == "a:one" && w.db.system[89].strings[1][0] == "one");
+    run({{122,0,{3000001,0},{std::string(65536,'x')}}, {122,0,{3000001,256},{"!"}}});
+    require(w.unsupported == 122);
+    run({{250,0,{89,-1,33,0x1100,count}}, {250,0,{89,0,-1,0x1100,count+1}},
+         {101,0,{}, {R"(\v[0] \v[1])"}}});
+    require(w.message == "2 3");
+    run({{121,0,{count,89,0,0}}, {250,0,{count,1,0,0x1200,3000001}},
+         {101,0,{}, {R"(\s[1])"}}});
+    require(!w.unsupported && w.message == "one");
+    run({{121,0,{count,-1,0,0}}, {250,0,{count,1,0,0x1200,3000001}}});
+    require(w.unsupported == 250);
+    run({{121,0,{count,1089000100,0,0}}});
+    require(w.unsupported == 121);
+    run({{121,0,{count,1089000201,0,0}}});
+    require(w.unsupported == 121);
 
     // An early return unwinds only the current call, including a nested loop.
     w.db.common = {{0, "early", 0, 0, 0, {
@@ -69,6 +493,46 @@ void test(const fs::path& root) {
     }});
     run({{121, 0, {1100001, -3, 0, 0x800}}, {210, 0, {500000, 0}}});
     require(w.message == "outer 3 7");
+    // Older call sites can omit trailing arguments. Persistent common self slots
+    // retain previous values across calls to the same common event, without
+    // overwriting a different caller's slots (official Game.exe semantics).
+    w.db.common.push_back({2, "args", 2, 2, -1, {
+        {101,0,{}, {R"(\cself[0],\cself[1]:\cself[5]/\cself[6])"}}
+    }});
+    run({{122,0,{3000010,0},{"ref"}},
+         {300,0,{0,0x2022,8,-25,3000010,0},{"args","","literal"}},
+         {210,0,{500002,2,7,-3}}});
+    require(w.message == "8,-25:ref/literal");
+    w.interact();
+    require(w.message == "7,-3:ref/literal");
+    run({{300,0,{0,1,42},{"args"}}});
+    require(!w.unsupported && w.message == "42,-3:ref/literal");
+    // Cross-common self address (15000000 + id*100 + slot) shares persistent storage,
+    // and calling an absent common name by 300 is a no-op (matching Game.exe).
+    run({{121,0,{15000201,99,0,0}},
+         {300,0,{0,0},{"deleted_common_name"}},
+         {300,0,{0,1,11},{"args"}}});
+    require(!w.unsupported && w.message == "11,99:ref/literal");
+    run({{300,0,{0,3,1,2,3},{"args"}}});
+    require(w.unsupported == 300);
+    // Reusing a stock common-event ID and name must still run the game's
+    // own drawing program outside the explicit sample quest preview.
+    w.db.common.push_back({84,"vendor",1,0,-1,{{210,0,{500085,0}}}});
+    w.db.common.push_back({85,"X[移]┣ お店　描画",0,0,-1,{{101,0,{},{"custom vendor"}}}});
+    run({{210,0,{500084,1,2}}});
+    require(!w.unsupported && w.message == "custom vendor");
+    run({{210,0,{500002,0x1012,1,2,0},{""}}});
+    require(w.unsupported == 210);
+    run({{210,0,{500002,0x12,1,2,42}}});
+    require(w.unsupported == 210);
+    run({{210,0,{500002,0x4012,1,2,3000010}}});
+    require(w.unsupported == 210);
+    run({{121,0,{count,0,0,0}}, {179,0,{3}}, {111,1,{1,0,0,2}}, {401,1,{1}},
+         {121,2,{count,1,0,256}}, {176,2}, {499,1}, {999,1}, {498,0},
+         {101,0,{}, {R"(\v[0])"}}});
+    require(!w.unsupported && w.message == "3");
+    run({{176,0}});
+    require(w.unsupported == 176);
     run({{213, 0, {}, {"missing"}}});
     require(w.unsupported == 213);
     run({{212, 0, {}, {"forever"}}, {213, 0, {}, {"forever"}}});
@@ -88,6 +552,10 @@ void test(const fs::path& root) {
     require(w.unsupported == 179);
     run({{170, 0}, {498, 0}});
     require(w.unsupported == 170); // empty infinite loop must also consume budget
+    run({{121,0,{count,12,0,0}},{121,0,{count,150,100,0x3302}},
+         {121,0,{count,7,2,0x102}},{121,0,{count,5,0,0x202}},
+         {101,0,{}, {R"(\v[0])"}}});
+    require(w.message == "22");
     run({{121, 0, {count, 1, 0, 0x3302}}});
     require(w.unsupported == 121);
     run({{122, 0, {3000000, 0}, {"x"}}, {179, 0, {30}},
@@ -97,6 +565,898 @@ void test(const fs::path& root) {
     w.dismiss();
     w.update(90000);
     require(!w.talking() && !w.waiting() && !w.unsupported);
+
+    run({{101,0,{},{"@0\r\n<C>one\n<C>two\n"}}});
+    require(w.message == "one\ntwo" && w.message_centered && w.face_id() == 0);
+    run({{101,0,{},{"@17\ntext"}}});
+    require(w.message == "text" && !w.message_centered && w.face_id() == 17);
+    run({{121,0,{9000001,18,0,0}}, {121,0,{9000002,24,0,0}},
+         {121,0,{9000008,16,0,0}}, {101,0,{},{"placed"}}});
+    require(w.message_origin == Point{18,24} && w.message_size == 16);
+    const auto pending = w.sounds.size();
+    // Empty file operands stop only the selected background channel.
+    run({{140,0,{0x2000010,0,0,0,0,0,0},{""}},
+         {140,0,{0x2000000,30,0,0,100,100},{""}}});
+    require(!w.unsupported && w.sounds.size() == pending+2);
+    require(w.sounds[pending].channel == SoundChannel::ambience && w.sounds[pending].file.empty() &&
+            w.sounds[pending].fade == 0);
+    require(w.sounds.back().channel == SoundChannel::music && w.sounds.back().file.empty() &&
+            w.sounds.back().fade == 30);
+    w.sounds.resize(pending);
+    run({{140,0,{0x2000010,0,0,0,0,0,0}}});
+    require(w.unsupported == 140 && w.sounds.size() == pending);
+    run({{140,0,{0x2000020,0,0,0,0,0},{""}}});
+    require(!w.unsupported && w.sounds.size() == pending);
+    run({{140,0,{0x2000020,0,0,0,100,0},{"step.ogg"}}});
+    require(!w.unsupported && w.sounds.size() == pending+1 && w.sounds.back().pitch == 100);
+    w.sounds.pop_back();
+    run({{140,0,{0x2000020,20,0,0,80,100},{"soft.ogg"}}});
+    require(!w.unsupported && w.sounds.size() == pending+1 && w.sounds.back().fade == 20);
+    w.sounds.pop_back();
+    run({{140,0,{0x2000020,20,0,0,80,100,42},{"panned.ogg"}}});
+    require(w.unsupported == 140 && w.sounds.size() == pending);
+    run({{101,0,{},{"@name\ntext"}}});
+    require(w.message == "@name\ntext" && !w.message_centered);
+    run({{201,0,{-2},{},Route{{},{ {8,{}},{40,{}},{99,{}} }}}});
+    require(w.unsupported == 201 && !w.above_tiles);
+    run({{201,0,{-2},{},Route{{},{ {22,{}},{47,{2}},{8,{}} }}},
+         {202,0}, {101,0,{},{"ready"}}});
+    require(w.waiting() && w.facing == Facing::left);
+    w.update(90033);
+    require(w.waiting() && w.message.empty());
+    w.update(90034);
+    require(w.message == "ready" && w.facing == Facing::down);
+
+    // Wait for the longest route regardless of the order in which actors start.
+    run({{201,0,{-1},{},Route{{},{ {10,{}},{47,{6}},{9,{}} }}},
+         {201,0,{-2},{},Route{{},{ {47,{2}} }}}, {202,0},
+         {124,0,{count,4096,-1,5}}, {101,0,{}, {R"(\v[0])"}}});
+    w.update(90084);
+    require(w.waiting() && w.message.empty());
+    w.update(90135);
+    require(!w.waiting() && w.message == "4" && !w.unsupported);
+    run({{201,0,{17},{},Route{{},{ {9,{}} }}}});
+    require(w.unsupported == 201);
+    run({{270,0,{0x54}}});
+    require(w.party_hidden && w.player_opacity() == 0 && !w.unsupported);
+    run({{201,0,{-2},{},Route{{},{ {45,{255}}, {50,{}} }}}});
+    require(!w.unsupported && w.player_opacity() == 255 && w.player_pattern(1) == 0);
+    run({{270,0,{0x64}}});
+    require(!w.party_hidden && !w.unsupported);
+
+    run({{201,0,{-2},{},Route{{},{ {51,{}},{31,{1}},{32,{}} }}}});
+    require(!w.unsupported && w.player_pattern(1) == 1);
+    w.update(90290);
+    require(w.player_pattern(1) == 2);
+    run({{201,0,{-2},{},Route{{},{ {33,{}} }}}});
+    require(!w.unsupported && w.player_pattern(1) == 1);
+
+    // A forced route can activate its target before the first movement.
+    {
+        World scene(data, transfer(data,{-1,1,1,1}));
+        Event inactive{9,"target",3,2,{Page{}}};
+        auto& hidden = inactive.pages.front();
+        hidden.conditions[0] = 0x21;
+        hidden.variables[0] = 1000000;
+        hidden.thresholds[0] = 1;
+        hidden.route.settings[1] = 3;
+        hidden.route.settings[4] = 8;
+        Event sibling = inactive;
+        sibling.id = 10;
+        scene.place.map.events = {event,sibling,inactive};
+        const auto& target = scene.place.map.events.back();
+        auto apply = [&](Command command) {
+            scene.dismiss();
+            scene.place.map.events.front().pages.front().commands = {std::move(command)};
+            scene.interact();
+        };
+        apply({201,0,{9},{},Route{{},{{28,{1100000,1}},{99,{}}}}});
+        require(scene.unsupported == 201 && !scene.active_page(target) && !scene.routed(9));
+        apply({201,0,{9},{},Route{{},{{28,{1100000,1}},{21,{2147483647,0}}}}});
+        require(scene.unsupported == 201 && !scene.active_page(target));
+        apply({201,0,{9},{},Route{{},{{28,{1100000,1}},{49,{}},{21,{-1,0}}}}});
+        require(!scene.unsupported && scene.active_page(target) && scene.routed(9));
+        require(!scene.active_page(scene.place.map.events[1]));
+        scene.update(117);
+        const auto pose = scene.event_pose(target,*scene.active_page(target));
+        const int tile = scene.config.tile_size;
+        require(pose.direction == 4 && pose.pixels.x > 2*tile && pose.pixels.x < 3*tile &&
+                pose.pixels.y < 2*tile);
+        scene.update(250);
+        require(target.x == 2 && target.y == 2);
+        apply({290,0,{17,2,9,0,0,3,3}});
+        require(!scene.unsupported && scene.effects.offset(9).y == 3 && scene.effects.offset(0).y == 0);
+        apply({290,0,{17,2,-2,0,2,1,3}});
+        require(!scene.unsupported && scene.effects.offset(-2) == Point{2,1} &&
+                scene.effects.offset(9) == Point{});
+        apply({290,0,{1,12,-2,0,10,50,100}});
+        require(!scene.unsupported && scene.effects.flashing == -2);
+        apply({290,0,{17,2,11,0,0,3,3}});
+        require(scene.unsupported == 290);
+        Event follow{12,"automatic",0,0,{Page{}}};
+        auto& automatic = follow.pages.front();
+        automatic.trigger = 1;
+        automatic.conditions[0] = 0x21;
+        automatic.variables[0] = count;
+        automatic.thresholds[0] = 7;
+        automatic.commands = {{151,0,{0x1000064,9}},{101,0,{},{"automatic"}}};
+        scene.place.map.events.push_back(follow);
+        apply({121,0,{count,7,0,0}});
+        require(scene.message == "automatic" && !scene.unsupported);
+        require(scene.effects.screen_flash() == std::array<int,4>{255,0,0,255});
+        scene.update(333);
+        require(scene.effects.screen_flash()[3] > 120 && scene.effects.screen_flash()[3] < 135);
+        scene.update(450);
+        require(!scene.effects.screen_flash()[3]);
+        scene.interact();
+        require(!scene.talking());
+        apply({151,0,{0x196c896,20}});
+        require(!scene.unsupported);
+        const auto pulse = scene.effects.screen_flash();
+        require(pulse[0] == pulse[2] && pulse[0] > 0 && pulse[0] < pulse[1] &&
+                pulse[1] == 255 && pulse[3] == 255);
+        scene.update(820);
+        require(!scene.effects.screen_flash()[3]);
+        apply({151,0,{0x196c996,20}});
+        require(scene.unsupported == 151);
+        apply({121,0,{count,7,0,0}});
+        require(!scene.talking());
+        apply({121,0,{count,0,0,0}});
+        apply({121,0,{count,7,0,0}});
+        require(scene.message == "automatic");
+    }
+
+    // Touch events on a wall run on the blocked attempt. A walkable trigger
+    // instead waits for arrival, even if it has a through sprite.
+    {
+        World door(data, transfer(data,{-1,1,1,1}));
+        auto& map = door.place.map;
+        map.layers = 1;
+        map.tiles.assign(size_t(map.width)*map.height,0);
+        door.set.flags.at(door.set.tile_index(0)) = 0;
+        door.set.flags.at(door.set.tile_index(1)) = 15;
+        map.tiles.at(map.height+2) = 1;
+        map.events = {event};
+        auto& touch = map.events.front().pages.front();
+        touch.trigger = 3;
+        touch.route.settings[4] = 8;
+        touch.commands = {{101,0,{},{"contact"}}};
+        require(!door.can_move(door.player,Facing::down) && !door.talking());
+        require(!door.step(Facing::down) && door.player == Point{1,1} && door.message == "contact");
+        door.interact();
+        touch.trigger = 0;
+        require(!door.step(Facing::down) && !door.talking());
+        touch.trigger = 4;
+        touch.graphic = "actor";
+        touch.route.settings[4] = 0;
+        map.tiles.at(map.height+2) = 0;
+        require(!door.step(Facing::down) && door.message == "contact");
+        door.interact();
+        touch.trigger = 3;
+        touch.route.settings[4] = 8;
+        require(door.step(Facing::down) && !door.talking());
+        door.update(200);
+        door.arrive({1,1});
+        require(door.player == Point{1,2} && door.message == "contact");
+        door.interact();
+        touch.trigger = 0;
+        door.interact();
+        require(door.message == "contact");
+    }
+
+    // A non-divisible atlas keeps a constant stride through the last frame.
+    {
+        struct ProbeScene : MapScene {
+            using MapScene::MapScene;
+            using MapScene::draw_map;
+            Point sheet{134,238}, source{}, cell{};
+            Point dimensions(const std::string&) override { return sheet; }
+            void blit(const std::string&, int u, int v, int, int, int w, int h,
+                      uint8_t, float) override {
+                source = {u,v};
+                cell = {w,h};
+            }
+        } probe(data,transfer(data,{-1,1,1,1}));
+        auto& game = probe.world;
+        game.config.patterns = 3;
+        game.config.directions = 4;
+        game.hero.clear();
+        game.place.map.layers = 0;
+        game.place.map.events = {event};
+        auto& sprite = game.place.map.events.front().pages.front();
+        sprite.graphic = "atlas";
+        sprite.direction = 8;
+        sprite.pattern = 2;
+        sprite.opacity = 255;
+        probe.draw_map(320,240,0);
+        require(probe.source == Point{88,177} && probe.cell == Point{44,59});
+        probe.sheet = {2,4};
+        bool small_sheet_rejected = false;
+        try { probe.draw_map(320,240,0); }
+        catch (const std::runtime_error&) { small_sheet_rejected = true; }
+        require(small_sheet_rejected);
+    }
+
+    // Erasing a different actor releases the tile immediately. The image
+    // fades independently while the caller continues to its next command.
+    {
+        World room(data,transfer(data,{-1,1,1,1}));
+        auto& map = room.place.map;
+        map.layers = 1;
+        map.tiles.assign(size_t(map.width)*map.height,0);
+        room.set.flags.at(room.set.tile_index(0)) = 0;
+        map.events = {event, Event{7,"target",2,1,{Page{}}}};
+        auto& target = map.events[1];
+        target.pages[0].graphic = "actor";
+        target.pages[0].opacity = 200;
+        target.pages[0].route.settings[4] = 0;
+        map.events[0].pages[0].commands = {
+            {173,0,{7,60}},{173,0,{-2,0}},{101,0,{},{"after"}}};
+        require(!room.can_stand({2,1}));
+        room.interact();
+        require(!room.unsupported && room.message == "after" && room.can_stand({2,1}));
+        require(!room.event_at({1,2}) && !room.event_at({2,1}));
+        require(room.erased(0) && room.erased(7));
+        require(!room.visible_event(map.events[0]) && room.visible_event(target)->opacity == 200);
+        room.interact();
+        room.interact();
+        require(!room.talking());
+        room.update(500);
+        require(!room.active_page(target));
+        require(room.visible_event(target)->opacity == 100);
+        room.update(1000);
+        require(room.can_stand({2,1}) && !room.visible_event(target));
+    }
+
+    // An event can receive a temporary sprite before any event page is active.
+    {
+        World flight(data,transfer(data,{-1,1,1,1}));
+        Event target{12,"actor",2,2,{Page{}}};
+        auto& landing = target.pages.front();
+        landing.conditions[0] = 0x21;
+        landing.variables[0] = 1000000;
+        landing.thresholds[0] = 1;
+        landing.graphic = "idle";
+        flight.place.map.events = {event,target};
+        flight.db.system.at(8).strings = {{"flying"}};
+        flight.config.event_speeds[3] = flight.config.tile_size/2;
+        const auto& actor = flight.place.map.events.back();
+        flight.place.map.events.front().pages.front().commands = {
+            {201,0,{12},{},Route{{},{{44,{0}}}}},
+            {201,0,{12},{},Route{{},{{38,{}},{49,{}},{5,{}},{26,{}},{47,{6}},{28,{1100000,1}}}}},
+            {202,0}, {101,0,{},{"landed"}}, {130,0,{12,7,5,0,1}}};
+        flight.interact();
+        require(!flight.unsupported && flight.waiting() && !flight.active_page(actor));
+        flight.update(67);
+        auto airborne = flight.event_pose(actor,nullptr);
+        require(airborne.graphic == "flying" && airborne.pixels.x == airborne.pixels.y &&
+                airborne.pixels.x > 2*flight.config.tile_size && airborne.pixels.x < 3*flight.config.tile_size);
+        flight.update(150);
+        require(!flight.active_page(actor) && flight.event_pose(actor,nullptr).direction == 8);
+        flight.update(250);
+        require(flight.message == "landed" && actor.x == 3 && actor.y == 3 && flight.active_page(actor));
+        require(flight.event_pose(actor,flight.active_page(actor)).graphic == "idle");
+        flight.interact();
+        require(!flight.unsupported && flight.event_pose(actor,flight.active_page(actor)).half == Point{7,5});
+        flight.player = {3,4};
+        flight.facing = Facing::up;
+        auto& action = flight.place.map.events.back().pages.front();
+        action.commands = {{101,0,{},{"within reach"}}};
+        flight.interact();
+        require(!flight.talking());
+        action.range_y = 1;
+        flight.interact();
+        require(flight.message == "within reach");
+        flight.interact();
+        auto& pages = flight.place.map.events.back().pages;
+        auto next = pages.front();
+        next.thresholds[0] = 2;
+        next.commands = {{101,0,{},{"still here"}}};
+        pages.front().commands = {{121,0,{1100000,2,0,0}}};
+        pages.push_back(next);
+        flight.interact();
+        require(flight.active_page(actor) == &pages.back());
+        require(flight.event_pose(actor,flight.active_page(actor)).half == Point{7,5});
+        flight.interact();
+        require(flight.message == "still here");
+    }
+
+    // Standard input control distinguishes map actions from scripted input.
+    {
+        World keys(data,transfer(data,{-1,1,1,1}));
+        keys.place.map.events = {event};
+        auto& script = keys.place.map.events.front().pages.front().commands;
+        script = {{126,0,{0x1f7}}, {123,0,{count,0xb1}}, {126,0,{0x2f7}},
+                  {123,0,{count,0x10}}, {101,0,{}, {R"(\v[0])"}},
+                  {126,0,{0xf7}}, {123,0,{count,0xb1}}, {101,0,{}, {R"(\v[0])"}}};
+        keys.interact();
+        require(keys.awaiting_key() && !keys.unsupported);
+        keys.press(10);
+        require(keys.message == "0");
+        keys.interact();
+        keys.press(8);
+        require(keys.message == "8");
+        keys.dismiss();
+        script = {{126,0,{0x308}}};
+        keys.interact();
+        require(keys.unsupported == 126);
+    }
+
+    // Scrolls share the VM clock, including delayed continuation and retargeting.
+    {
+        World camera(data,transfer(data,{-1,1,1,1}));
+        camera.place.map.events = {event};
+        camera.config.width = camera.config.height = camera.config.tile_size * 3;
+        auto scroll = [&](Args args) {
+            camera.dismiss();
+            camera.place.map.events.front().pages.front().commands = {
+                {281,0,std::move(args)}, {101,0,{},{"done"}}};
+            camera.interact();
+        };
+        const int tile = camera.config.tile_size;
+        scroll({0x110,0,4});
+        require(camera.waiting() && camera.message.empty() && camera.camera_origin() == Point{});
+        camera.update(1000);
+        require(camera.waiting() && camera.camera_origin().y > 0 && camera.camera_origin().y < 4*tile);
+        camera.update(2400);
+        require(camera.message == "done" && camera.camera_origin() == Point{0,4*tile});
+        scroll({0x21,0,0});
+        require(camera.message == "done" && camera.camera_origin() == Point{0,4*tile});
+        camera.update(2700);
+        const auto middle = camera.camera_origin();
+        require(middle.y > 0 && middle.y < 4*tile);
+        scroll({0x280,3,-2});
+        require(camera.camera_origin() == Point{3,middle.y-2});
+        scroll({0x80,-500,-500});
+        require(camera.camera_origin() == Point{});
+        scroll({0x81,0,0});
+        camera.player = {3,2};
+        require(camera.camera_origin() == Point{2*tile,tile});
+        camera.player = {1,1};
+        scroll({0xb0,0,2});
+        require(camera.unsupported == 281 && !camera.waiting());
+    }
+
+    // Rectangular writes are column-major, one-based by layer and clipped.
+    // The passability lookup reads the same map buffer as the renderer.
+    {
+        World tiles(data, transfer(data,{-1,1,1,1}));
+        tiles.place.map.events = {event};
+        const auto top_layer = tiles.place.map.layers;
+        auto write = [&](Args args) {
+            tiles.place.map.events[0].pages[0].commands = {{242,0,std::move(args)}};
+            tiles.interact();
+            require(!tiles.unsupported);
+        };
+        auto& map = tiles.place.map;
+        const auto lower = map.tile(3,3,0);
+        write({int(top_layer),2,2,3,3,1});
+        write({int(top_layer),3,3,1,1,0});
+        require(map.tile(3,3,top_layer-1) == 104444 && map.tile(3,3,0) == lower);
+        require(map.tile(3,2,top_layer-1)%100 == 22);
+        write({int(top_layer),int(map.width)-1,int(map.height)-1,99,99,8});
+        require(map.tile(map.width-1,map.height-1,top_layer-1) == 0);
+        const auto clipped = map.tiles;
+        write({0,0,0,1,1,0});
+        require(map.tiles == clipped);
+        // A property override applies to every occurrence, without changing
+        // the tile indices or the original flags used by reset.
+        map.layers = 2;
+        const size_t area = size_t(map.width)*map.height;
+        map.tiles.assign(area*2,1);
+        std::fill_n(map.tiles.begin(),area,0);
+        tiles.set.flags.at(tiles.set.tile_index(0)) = 15;
+        tiles.set.flags.at(tiles.set.tile_index(1)) = 0;
+        auto change = [&](Args args) {
+            map.events[0].pages[0].commands = {{240,0,std::move(args)}};
+            tiles.interact();
+        };
+        change({9,15});
+        require(!tiles.unsupported && !tiles.can_stand({3,3}) && !tiles.can_stand({4,4}));
+        change({9,8});
+        require(!tiles.can_move({3,3},Facing::up) && tiles.can_move({3,3},Facing::right));
+        change({9,512});
+        require(!tiles.can_stand({3,3}) && map.tile(3,3,1) == 1);
+        change({-11,128});
+        require(tiles.set.properties(904444) == 128);
+        change({-1000000,0});
+        require(!tiles.unsupported && tiles.can_stand({3,3}) &&
+                tiles.set.properties(904444) == tiles.set.flags.at(8));
+        change({9,0x400});
+        require(tiles.unsupported == 240 && tiles.set.properties(1) == 0);
+        tiles.dismiss();
+        change({999999,15});
+        require(tiles.unsupported == 240 && tiles.set.properties(1) == 0);
+        tiles.dismiss();
+        map.events[0].pages[0].commands = {
+            {121,0,{count,int(tiles.set.slots)+1,0,0}},{240,0,{count,128}}};
+        tiles.interact();
+        require(!tiles.unsupported && tiles.set.properties(1) == 128);
+        map.events[0].y = 3;
+        map.events[0].pages[0].commands = {{101,0,{},{"across counter"}}};
+        tiles.interact();
+        require(tiles.message == "across counter");
+        tiles.dismiss();
+        map.events[0].y = 2;
+        map.events[0].pages[0].commands = {
+            {130,0,{-1,1,1,-1,0}}, {101,0,{},{"here"}},
+            {130,0,{-1,1,1,2,0}}, {101,0,{},{"there"}}};
+        tiles.interact();
+        require(tiles.message == "here" && tiles.set.properties(1) == 128);
+        tiles.interact();
+        require(tiles.message == "there" && tiles.place.map_id == 2 &&
+                tiles.set.properties(1) == tiles.set.flags.at(tiles.set.tile_index(1)));
+    }
+    {
+        struct BushScene : MapScene {
+            using MapScene::MapScene;
+            using MapScene::draw_map;
+            std::vector<std::array<int,4>> rows;
+            Point dimensions(const std::string&) override { return {48,96}; }
+            void blit(const std::string& file, int, int v, int, int y, int, int h,
+                      uint8_t opacity, float) override {
+                if (file == "sprite") rows.push_back({v,y,h,opacity});
+            }
+        } bush(data,transfer(data,{-1,1,1,1}));
+        auto& game = bush.world;
+        auto& map = game.place.map;
+        map.layers = 1;
+        map.tiles.assign(size_t(map.width)*map.height,0);
+        game.hero.clear();
+        game.config.tile_size = 16;
+        game.config.patterns = 3;
+        game.config.directions = 4;
+        map.events = {event};
+        auto& sprite = map.events[0].pages[0];
+        sprite.graphic = "sprite";
+        sprite.opacity = 200;
+        sprite.commands = {{240,0,{8,0x40}}};
+        game.interact();
+        bush.draw_map(320,240,0);
+        require(!game.unsupported && bush.rows.size() == 2);
+        require(bush.rows[0] == std::array<int,4>{0,24,16,200});
+        require(bush.rows[1] == std::array<int,4>{16,40,8,100});
+        bush.rows.clear();
+        sprite.commands = {{201,0,{-1},{},Route{{},{{21,{0,0}}}}}};
+        game.interact();
+        game.update(50);
+        bush.draw_map(320,240,50);
+        require(!game.unsupported && bush.rows.size() == 1 && bush.rows[0][1] < 24 &&
+                bush.rows[0][2] == 24 && bush.rows[0][3] == 200);
+        game.update(400);
+        bush.rows.clear();
+        sprite.commands = {{240,0,{8,0}}};
+        game.interact();
+        bush.draw_map(320,240,0);
+        require(bush.rows.size() == 1 && bush.rows[0] == std::array<int,4>{0,24,24,200});
+    }
+    run({{270,0,{2,1},{"actor.png"}}});
+    require(w.hero == "actor.png" && !w.unsupported);
+    run({{140,0,{33554432,30,0,0,80,100},{"music.ogg"}}});
+    require(!w.unsupported && w.sounds.back().fade == 30 && w.sounds.back().volume == 80);
+
+    w.db.system[1].numbers = {{50,0,0},{0,80,0}};
+    w.db.system[1].strings = {{"a.ogg"},{"b.ogg"}};
+    run({{140,0,{0,50,0,0}}});
+    require(!w.unsupported && w.sounds.back().volume == 50 && w.sounds.back().pitch == 100);
+    run({{140,0,{256,0,0,0}}});
+    require(!w.unsupported && w.sounds.back().volume == 100 && w.sounds.back().pitch == 80);
+    run({{140,0,{33554432,0,0,0,0,100},{"silent.ogg"}}});
+    require(!w.unsupported && w.sounds.back().volume == 0);
+
+    run({{160,0,{-1,0x1000a}}, {101,0,{},{"instant"}}});
+    require(!w.waiting() && w.message == "instant");
+    run({{160,0,{0,0x1000a}}});
+    require(w.unsupported == 160);
+
+    run({{121,0,{count+3,99,0,0}}, {121,0,{count,11,2,0x10000,2}},
+         {101,0,{}, {R"(\v[0] \v[1] \v[2] \v[3])"}}});
+    require(w.message == "13 13 13 99");
+    run({{121,0,{count,11,2,0x10000,10000}}});
+    require(w.unsupported == 121);
+
+    // Independent worlds sharing only an isolated directory must recover the
+    // same slot. A load must not return into the event which initiated it.
+    const auto directory = fs::temp_directory_path() / ("wolf-vm-" + std::to_string(std::random_device{}()));
+    require(fs::create_directory(directory));
+    struct Cleanup { fs::path dir; ~Cleanup() { std::error_code ec; fs::remove_all(dir,ec); } } cleanup{directory};
+    auto session = [&] {
+        World fresh(data, transfer(data,{-1,1,1,1}));
+        fresh.save_dir = directory;
+        fresh.place.map.events = {event};
+        return fresh;
+    };
+    auto script = [](World& instance, std::vector<Command> commands) {
+        instance.place.map.events.front().pages.front().commands = std::move(commands);
+        instance.interact();
+    };
+    {
+        auto invalid = session();
+        script(invalid,{{174,0,{1}}});
+        require(invalid.unsupported == 174);
+        auto quit = session();
+        script(quit,{{175,0},{999,0}});
+        require(quit.quit_requested && !quit.unsupported && !quit.talking());
+        auto ended = session();
+        script(ended,{{174,0},{999,0}});
+        require(!ended.unsupported && !ended.quit_requested && !ended.talking() &&
+                ended.title_requested && !ended.can_walk());
+        auto restarted = std::move(ended).restart_title();
+        require(restarted.continuation->save_dir == directory &&
+                !restarted.continuation->stopped() && !restarted.choices.empty());
+        // In-memory slots used by replay must survive the reset, unlike live
+        // variables and the command stack that requested the reset.
+        auto replay = session();
+        replay.save_dir.clear();
+        script(replay,{{121,0,{count,42,0,0}},{220,0,{0,5}},
+                       {121,0,{count,99,0,0}},{180,0,{2}},{174,0},{999,0}});
+        require(!replay.stopped() && replay.waiting());
+        replay.update(500);
+        require(replay.title_requested && !replay.unsupported && replay.games_saved == 1);
+        auto fresh = std::move(replay).restart_title();
+        auto next = *fresh.continuation;
+        require(!next.stopped() && next.games_saved == 1 && !next.games_loaded);
+        next.dismiss();
+        next.place.map.events = {event};
+        next.player = {1,1};
+        next.facing = Facing::down;
+        script(next,{{101,0,{}, {R"(\v[0])"}},{220,0,{1,5}},{999,0}});
+        require(next.message == "0");
+        next.interact();
+        require(next.games_loaded == 1 && next.place.map_id == 1 && !next.unsupported);
+        next.place.map.events = {event};
+        script(next,{{101,0,{}, {R"(\v[0])"}}});
+        require(next.message == "42");
+    }
+    {
+        auto save = session();
+        script(save,{{151,0,{0xc88032,0}},{121,0,{count,42,0,0}},{122,0,{3000000,0},{"stored"}},
+                     {220,0,{0,5}},{121,0,{count,7,0,0}},{222,0,{count,5,count+1,0}}});
+        require(!save.unsupported && save.games_saved == 1);
+    }
+    {
+        auto erased = session();
+        script(erased,{{173,0,{-2,15}},{220,0,{0,6}}});
+        require(!erased.unsupported && erased.games_saved == 1);
+        auto restored = session();
+        script(restored,{{220,0,{1,6}}});
+        require(!restored.unsupported && restored.games_loaded == 1);
+        require(restored.place.map.events.front().id == 0 &&
+                !restored.active_page(restored.place.map.events.front()));
+        auto revisit = session();
+        script(revisit,{{173,0,{-2,0}},{130,0,{-1,1,1,2}},{130,0,{-1,1,1,1}},
+                        {101,0,{},{"back"}}});
+        require(!revisit.unsupported && revisit.message == "back" &&
+                !revisit.erased(0) && revisit.active_page(revisit.place.map.events.front()));
+    }
+    auto loaded = session();
+    script(loaded,{{122,0,{3000002,0},{"Save/SaveData05.sav"}},{220,0,{1,3000002}},{999,0}});
+    require(!loaded.unsupported && loaded.games_loaded == 1 && !loaded.talking());
+    require(loaded.effects.screen_tone() == std::array<int,3>{50,128,200});
+    loaded.place.map.events = {event};
+    script(loaded,{{101,0,{}, {R"(\v[0] \v[1] \s[0])"}}});
+    require(loaded.message == "42 7 stored");
+    auto invalid = session();
+    script(invalid,{{122,0,{3000001,0},{"../outside"}},{220,0,{0,3000001}}});
+    require(invalid.unsupported == 220 && !invalid.games_saved);
+    auto missing = session();
+    script(missing,{{220,0,{1,2}},{101,0,{},{"missing"}}});
+    require(missing.message == "missing" && !missing.games_loaded);
+    for (const auto& file : fs::directory_iterator(directory)) {
+        require(file.path().extension() == ".wcs");
+        std::ofstream(file.path(),std::ios::binary) << "bad";
+    }
+    auto corrupt = session();
+    script(corrupt,{{220,0,{1,5}}});
+    require(corrupt.unsupported == 220 && !corrupt.games_loaded);
+
+    // A map transfer must resume both the common event and its caller.
+    run({{130,0,{-1,15,21,1,16,9}}});
+    require(w.unsupported == 130 && w.player == Point{1,1});
+    w.db.common = {{0,"carry",0,0,0,{
+        {121,0,{1600000,17,0,0}}, {130,0,{-1,15,21,1,16,0}},
+        {121,0,{1600000,5,0,256}}
+    }}};
+    run({{210,0,{500000,0x1000000,count}}, {101,0,{}, {R"(\v[0])"}}});
+    require(w.message == "22" && w.player == Point{15,21} && !w.unsupported);
+
+    // Mutable DB out-of-row numeric reads return project defaults; writes stay strict.
+    {
+        World dbtest(data, transfer(data,{-1,1,1,1}));
+        dbtest.place.map.events = {event};
+        require(dbtest.db.state.size() > 5);
+        const int oob_row = int(dbtest.db.state[5].numbers.size()) + 2;
+        dbtest.place.map.events.front().pages.front().commands = {
+            {121,0,{count,99,0,0}},
+            {250,0,{5,oob_row,0,0x1000,count}},
+            {101,0,{},{R"(\v[0])"}}
+        };
+        dbtest.interact();
+        require(!dbtest.unsupported && dbtest.message == "0");
+        dbtest.dismiss();
+        dbtest.place.map.events.front().pages.front().commands = {
+            {250,0,{5,oob_row,0,0,7}}
+        };
+        dbtest.interact();
+        require(dbtest.unsupported == 250);
+    }
+
+    // String ops (122), string conditions (112), bitwise AND & string-to-int (121),
+    // and sound preload (140).
+    {
+        World strw(data, transfer(data,{-1,1,1,1}));
+        strw.place.map.events = {event};
+        strw.place.map.events.front().pages.front().commands = {
+            {122,0,{3000000,0},{"picturex=120\nname=hero\n"}},
+            {122,0,{3000001,0x301,3000000}}, // CutFirstLine
+            {112,0,{1,0x30000000 | 3000001},{"picturex="}},
+            {401,0,{1}},
+            {122,1,{3000001,0x900},{"picturex=",""}},
+            {121,1,{count,3000001,0,0}}, // string-to-int
+            {121,1,{count+1,count,0x58,0x5000}}, // BitAnd: 120 & 0x58 = 0x58 (88)
+            {499,0,{}},
+            {122,0,{3000002,0x301,3000000}},
+            {112,0,{1,0x20000000 | 3000002},{"her"}}, // contains
+            {401,0,{1}},
+            {122,1,{3000002,0xb00},{"="}}, // CutAfter
+            {499,0,{}},
+            {122,0,{3000003,0x500},{"Data/NonExistent_File_999.ini"}}, // <NoFile>
+            {140,0,{0x02000001,0,0,0,100,100,0},{"BGM/dummy.ogg"}}, // Preload
+            {101,0,{},{R"(\v[0] \v[1] \s[2] \s[3])"}}
+        };
+        strw.interact();
+        require(!strw.unsupported && strw.message == "120 88 hero <NoFile>");
+        strw.dismiss();
+        strw.place.map.events.front().pages.front().commands = {{122,0,{3000003,0x500},{"../outside.ini"}}};
+        strw.interact();
+        require(strw.unsupported == 122);
+    }
+
+    // Separate X/Y zoom, SamePrintType (blend 15), SameValue (-1000000), and 124 PictureInfo.
+    {
+        auto zoom_title = read_title(data);
+        auto zoom_vm = World::choose_title(zoom_title, 0);
+        zoom_vm.dismiss();
+        zoom_vm.player = {1, 1};
+        zoom_vm.facing = Facing::down;
+        zoom_vm.place.map.events = {event};
+        zoom_vm.place.map.events.front().pages.front().commands = {
+            {122,0,{3000000,0},{"SystemFile/WindowBase.png"}},
+            {150,0,{0x00304f10,77,0,1,1,-1000000,255,10,20,0,-1000000,3000000,0x1000000,0,0,0,0,0,0}},
+            {124,0,{count,0x4000,77,2}},     // width
+            {124,0,{count+1,0x4000,77,3}},   // height
+            {124,0,{count+2,0x4000,77,9}},   // in_use
+            {150,0,{0x00300f01,77,0,0,0,-1000000,255,30,40,150,-1000000,0,0x1000000,0,0,0,0,0,200}},
+            {124,0,{count+3,0x4000,77,11}},  // zoom_x
+            {124,0,{count+4,0x4000,77,12}},  // zoom_y
+            {101,0,{},{R"(\v[0] \v[1] \v[2] \v[3] \v[4])"}}
+        };
+        zoom_vm.interact();
+        require(!zoom_vm.unsupported && zoom_vm.message.ends_with(" 1 150 200"));
+        const auto iw = std::stoi(zoom_vm.message.substr(0, zoom_vm.message.find(' ')));
+        require(iw > 0);
+    }
+
+    // 130 precise half-tile transfer, same-map transfer, dynamic Sys13, and 211 reservation.
+    {
+        World tr(data, transfer(data,{-1,1,1,1}));
+        tr.place.map.events = {event};
+        tr.place.map.events.front().pages.front().commands = {
+            {130,0,{-1,5,7,-1,33}} // same map, precise half-tile (5, 7) -> tile (2,3) rem (1,1)
+        };
+        tr.interact();
+        require(!tr.unsupported && tr.player == Point{2,3} && tr.player_half() == Point{5,7});
+
+        World res(data, transfer(data,{-1,1,1,1}));
+        res.db.common = {
+            {0,"caller",0,0,-1,{
+                {121,0,{count,9000013,0,0}},    // Sys13 = 0 while parallel runs on idle map
+                {123,0,{count+1,0x20}},         // poll Cancel (11)
+                {111,0,{1,count+1,11,2}},
+                {401,0,{1}},
+                {211,1,{600101,0}},             // relative: 0 + 1 = common 1
+                {499,0,{}}
+            }, 3, 2000000, 0},
+            {1,"menu",0,0,-1,{
+                {121,0,{count+2,9000013,0,0}},  // Sys13 = 1 while foreground runs
+                {101,0,{},{R"(\v[0] \v[1] \v[2])"}}
+            }, 0, 2000000, 0}
+        };
+        res.attach_clock(0);
+        // Simulate continuous mode via choose_title on a fresh instance with same common events.
+        auto res_title = read_title(data);
+        auto vm2 = World::choose_title(res_title, 0);
+        vm2.dismiss();
+        vm2.db.common = res.db.common;
+        vm2.feed_key(11);
+        vm2.advance_title(2);
+        require(!vm2.unsupported && vm2.message == "0 11 1");
+        // Saving from a parallel event must leave the foreground dialogue
+        // intact. A parallel load would replace the running task itself.
+        auto background = vm2;
+        background.db.common = {{77,"autosave",0,0,-1,{
+            {220,0,{0,7}},{180,0,{2}},{220,0,{1,7}}
+        },3,2000000,0}};
+        background.advance_title(4);
+        require(background.games_saved == 1 && background.parallel_issues.empty() &&
+                background.message == "0 11 1");
+        background.advance_title(6);
+        require(background.parallel_issues.size() == 1 && !background.games_loaded &&
+                background.parallel_issues.front().opcode == 220 &&
+                background.parallel_issues.front().args == Args{1,7} &&
+                background.message == "0 11 1");
+    }
+
+    // 0x6000 RNG between [a, b] inclusive and procedural window syntax.
+    {
+        World rngw(data, transfer(data,{-1,1,1,1}));
+        rngw.place.map.events = {event};
+        rngw.place.map.events.front().pages.front().commands = {
+            {121,0,{count,-10,10,0x6000}},
+            {101,0,{},{R"(\v[0])"}}
+        };
+        rngw.interact();
+        require(!rngw.unsupported);
+        const int rolled = std::stoi(rngw.message);
+        require(rolled >= -10 && rolled <= 10);
+        require(parse_procedural_window("<SQUARE>FRAME").kind == ProceduralWindow::Kind::frame);
+        require(parse_procedural_window("<GRADY-779-000>").kind == ProceduralWindow::Kind::grad_y);
+        require(parse_procedural_window("<UNKNOWN>").kind == ProceduralWindow::Kind::none);
+        // Picture 150 RGB color 0..200 (e.g. bright gauge 110, 7, 45) and MIDI 140 cue.
+        auto gauge_title = read_title(data);
+        auto gauge = World::choose_title(gauge_title, 0);
+        gauge.dismiss();
+        gauge.place.map.events = {event};
+        gauge.place.map.events.front().pages.front().commands = {
+            {150,0,{0x300030,5,0,40,8,1,255,10,10,80,0,0,0x2000000,0,0,110,7,45,100},{"<SQUARE>"}},
+            {140,0,{0x2000000,10,0,0,100,100,0},{"BGM/Battle01_Juno.mid"}}
+        };
+        gauge.player = {1,1};
+        gauge.facing = Facing::down;
+        gauge.interact();
+        require(!gauge.unsupported && !gauge.layers().empty() &&
+                gauge.layers().back().tone == std::array<int,3>{110,7,45} &&
+                !gauge.sounds.empty() && gauge.sounds.back().file == "BGM/Battle01_Juno.mid");
+        script(gauge,{{150,0,{48,5,0,0,8,1,255,10,10,100,0},{"<GRADX-399-119>"}}});
+        require(!gauge.unsupported && gauge.layers().back().empty_shape() &&
+                gauge.layers().back().window_height == 8);
+        script(gauge,{{150,0,{48,5,0,24,8,1,255,10,10,100,0},{"<GRADX-399-119>"}}});
+        require(!gauge.unsupported && !gauge.layers().back().empty_shape() &&
+                gauge.layers().back().window_width == 24);
+        // <LINE> (0 height), action=3 with leftover relative flag, RoundMillion chained
+        // multiply, and cross-branch nested-indent 213 -> 212 label jump.
+        require(parse_procedural_window("<LINE>").kind == ProceduralWindow::Kind::line);
+        require(parse_procedural_window("<CIRCLE>FRAME").kind == ProceduralWindow::Kind::circle_frame);
+        gauge.place.map.events.front().pages.front().commands = {
+            {150,0,{0x10f03,5}},
+            {150,0,{0x130,6,0,80,0,1,255,10,20,100,0},{"<LINE>"}},
+            {121,0,{count,999999,0,0}},
+            {121,0,{count,20001,-1,0x1301}}, // 999999 * 20002 -> clamps to 999999 without overflow
+            {111,0,{1,count,999999,2}},
+            {401,0,{1}},
+            {213,1,{},{"inside_branch"}},
+            {499,0,{}},
+            {111,0,{1,count,0,2}},
+            {401,0,{1}},
+            {212,1,{},{"inside_branch"}},
+            {101,1,{},{R"(\v[0])"}},
+            {499,0,{}}
+        };
+        gauge.interact();
+        require(!gauge.unsupported && gauge.message == "999999");
+        gauge.dismiss();
+        // String common return (result in 5..9), relative picture move (dx, dy),
+        // and Show with relative/unchanged (-1000000) updating text in place, plus zero divisor -> 1.
+        gauge.db.common.push_back({999,"str_ret",0,0,5,{
+            {122,0,{1600005,0},{"hello_ret"}}
+        }});
+        gauge.place.map.events.front().pages.front().commands = {
+            {121,0,{count,42,0,0}},
+            {121,0,{count,0,0,0x400}}, // 42 / 0 -> 42 / 1 = 42 in Game.exe
+            {300,0,{0,0x1000000,3000001},{"str_ret"}},
+            {150,0,{0x20,7,0,1,1,1,200,50,60,100,0},{"before"}},
+            {150,0,{0x410f01,7,0,0,0,-1000000,-1000000,-20,10,-1000000,-1000000,0,16777216}},
+            {150,0,{0x411f20,7,0,1,1,1,-1000000,0,0,-1000000,-1000000,0,16777216},{"after"}},
+            {101,0,{},{R"(\s[1] \v[0])"}}
+        };
+        gauge.interact();
+        require(!gauge.unsupported && gauge.message == "hello_ret 42");
+        const auto& pic7 = gauge.layers().back();
+        require(pic7.id == 7 && pic7.x == 30 && pic7.y == 70 && pic7.opacity == 200 && pic7.text == "after");
+        gauge.dismiss();
+        // Choice 102 Cancel modes: 0x02 explicit 421, 0x32 Choice-2, 0x12 cannot cancel.
+        gauge.place.map.events.front().pages.front().commands = {
+            {102,0,{0x02},{"a","b"}},
+            {401,0,{2}}, {101,1,{},{"A"}},
+            {401,0,{3}}, {101,1,{},{"B"}},
+            {421,0,{}},  {101,1,{},{"CANCELED"}},
+            {499,0,{}}
+        };
+        gauge.interact();
+        require(gauge.options.size() == 2);
+        gauge.cancel_choice();
+        require(!gauge.unsupported && gauge.message == "CANCELED");
+        gauge.dismiss();
+        gauge.place.map.events.front().pages.front().commands = {
+            {102,0,{0x32},{"a","b"}},
+            {401,0,{2}}, {101,1,{},{"A"}},
+            {401,0,{3}}, {101,1,{},{"B"}},
+            {499,0,{}}
+        };
+        gauge.interact();
+        gauge.cancel_choice();
+        require(!gauge.unsupported && gauge.message == "B");
+        gauge.dismiss();
+        // Indirect 210 target from variable, keyboard device 123 poll (0x1100), and <TRI-RIGHT>.
+        require(parse_procedural_window("<TRI-RIGHT>").kind == ProceduralWindow::Kind::tri_right);
+        gauge.place.map.events.front().pages.front().commands = {
+            {121,0,{count,500999,0,0}},
+            {210,0,{count,0x1000000,3000002}},
+            {123,0,{count+1,0x1100,129}},
+            {101,0,{},{R"(\s[2] \v[1])"}}
+        };
+        gauge.interact();
+        require(!gauge.unsupported && gauge.message == "hello_ret 0");
+        // Returning call to a callee with result == -1 ignores writeback (Game.exe semantics).
+        // Also verify ranged 121 skips string slots (1600005..1600009) and 250 col=-3 row name query.
+        gauge.dismiss();
+        gauge.db.common.push_back({998,"no_ret",0,0,-1,{
+            {122,0,{1600005,0},{"keep_me"}},
+            {121,0,{1600001,0,0,0x10000,10}},
+            {122,0,{3000003,1,1600005}}
+        }});
+        gauge.place.map.events.front().pages.front().commands = {
+            {121,0,{count,123,0,0}},
+            {300,0,{0,0x1000000,count},{"no_ret"}},
+            {250,0,{0,0,-3,0x1200,3000004}},
+            {101,0,{},{R"(\v[0] \s[3])"}}
+        };
+        gauge.interact();
+        require(!gauge.unsupported && gauge.message == "123 keep_me");
+
+        // End-to-end WolfSample real Menu Save -> cold restart -> Title Continue Load
+        // in an isolated temp save directory (no quest-debug shortcut).
+        {
+            const auto tmp_saves = fs::temp_directory_path() / "wolf-vm-test-cold-save";
+            std::error_code ec;
+            fs::remove_all(tmp_saves, ec);
+            auto t1 = read_title(data, tmp_saves);
+            auto s1 = World::choose_title(t1, 0);
+            int f1 = 0;
+            for (int i = 0; i < 60 && s1.talking(); ++i) {
+                f1 += 30;
+                s1.advance_title(f1);
+                if (!s1.message.empty()) s1.interact();
+            }
+            require(!s1.unsupported && s1.on_map() && !s1.talking());
+            require(s1.step(Facing::left));
+            f1 += 30;
+            s1.advance_title(f1);
+            const Point saved_pos = s1.player;
+            require(saved_pos == Point{14, 21});
+            // Open real in-game menu (X=11), move down 5 times to Save (Common 131), confirm & save slot 1.
+            s1.feed_key(11);
+            f1 += 30;
+            s1.advance_title(f1);
+            require(!s1.unsupported && s1.awaiting_key());
+            for (int k = 0; k < 5; ++k) { s1.press(2); f1 += 15; s1.advance_title(f1); }
+            for (int k = 0; k < 4; ++k) { s1.press(10); f1 += 30; s1.advance_title(f1); }
+            require(!s1.unsupported && s1.games_saved >= 1);
+            // Cold restart from disk with fresh Title + World, choose Title Continue (index 1).
+            auto t2 = read_title(data, tmp_saves);
+            auto s2 = World::choose_title(t2, 1);
+            int f2 = 60;
+            s2.advance_title(f2);
+            for (int k = 0; k < 8 && s2.games_loaded == 0; ++k) {
+                if (s2.awaiting_key()) s2.press(10);
+                f2 += 60;
+                s2.advance_title(f2);
+            }
+            require(!s2.unsupported && s2.games_loaded == 1 &&
+                    s2.place.map_id == 1 && s2.player == saved_pos);
+            fs::remove_all(tmp_saves, ec);
+        }
+    }
 }
 } // namespace
 
