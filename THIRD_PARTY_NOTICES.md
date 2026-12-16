@@ -11,7 +11,7 @@
 | `stb_vorbis.c` | Desktop OGG Vorbis audio decoding | MIT / Public Domain (Unlicense) |
 | `dr_mp3.h` (`dr_libs` `dfbebc3`) | Desktop MP3 audio decoding | Unlicense / MIT-0 |
 | `nlohmann/json` | Probe & host state serialization | MIT |
-| SDL2 / SDL2_ttf (Desktop player only) | Windows preview window, input, audio output, font rasterization | zlib |
+| SDL3 / SDL3_ttf (Desktop player only) | Windows preview window, input, audio output, font rasterization | zlib |
 
 ## Format & Behavior References (No Copied Proprietary Assets)
 

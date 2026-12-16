@@ -8,7 +8,7 @@
 
 ## 兼容性目标与当前边界
 
-[长期目标与验收矩阵](docs/compatibility-goal.md) 定义了跨版本、跨平台验证路线。
+[长期目标与验收矩阵](docs/compatibility-goal.md) 定义了跨版本、跨平台验证路线；[宿主接入 API](docs/host-api.md)、[版本化兼容矩阵](docs/compatibility-matrix.md) 与 [第三方依赖及许可清单](THIRD_PARTY_NOTICES.md) 记录了当前接口与验证状态。
 
 官方 3.739 样例从标题进入地图 2 后，已能通过游戏公共事件完成一次战斗，结算 100 金钱并恢复行走。核心按标准显示模式计算 Sys119，解析文字图片的字号、描边、字距、对齐和定位。桌面与 Android 共用布局数据。行内混排、字体还原和专业版自定义倍率尚未完整支持。
 
