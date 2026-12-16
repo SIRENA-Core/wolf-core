@@ -444,6 +444,20 @@ role)"}}
     require(!mixed.numeric_cell(1,0) && !mixed.numeric_cell(2,1) && !mixed.numeric_cell(0,3));
     run({{122,0,{9900007,0},{"test"}}, {101,0,{}, {R"(\sysS[7] \v[\udb[89:0:1]])"}}});
     require(!w.unsupported && w.message == "test 1");
+    // Multi-pass expansion: a DB cell containing another \udb[...] reference
+    // resolves cleanly, and cyclic references terminate within the pass bound.
+    {
+        const auto saved0 = w.db.user[89].strings[0][0];
+        const auto saved1 = w.db.user[89].strings[1][0];
+        w.db.user[89].strings[0][0] = R"(\udb[89:1:0])";
+        run({{101,0,{}, {R"(\udb[89:0:0])"}}});
+        require(!w.unsupported && w.message == "one");
+        w.db.user[89].strings[1][0] = R"(\udb[89:0:0])";
+        run({{101,0,{}, {R"(\udb[89:0:0])"}}});
+        require(!w.unsupported && (w.message == R"(\udb[89:0:0])" || w.message == R"(\udb[89:1:0])"));
+        w.db.user[89].strings[0][0] = saved0;
+        w.db.user[89].strings[1][0] = saved1;
+    }
     run({{122,0,{3000001,0},{std::string(65536,'x')}}, {122,0,{3000002,0},{R"(\s[1]!)"}}});
     require(w.unsupported == 122);
     run({{121,0,{count,1089000101,0,4}}, {121,0,{count,71,0,16}},

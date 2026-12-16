@@ -1974,11 +1974,10 @@ std::string World::expand(std::string text) {
 
 std::string World::expand_variables(std::string text) {
     if (text.find('\\') == std::string::npos) return text;
-    // Inner references resolve first. Inserted strings are data, never
-    // reparsed as new variable requests in this pass.
+    // Inner references resolve first; repeat up to a small bounded number of
+    // passes so nested references stored inside DB cells or string variables
+    // (e.g. \s[1] -> \udb[32:7:0] -> speaker name) also expand safely.
     struct Reference { size_t begin; std::string_view name; };
-    std::vector<Reference> stack;
-    std::string output;
     auto resolve = [&](std::string_view name, std::string_view args) -> std::optional<std::string> {
         std::array<size_t,3> indices{};
         size_t count = 0;
@@ -2021,30 +2020,39 @@ std::string World::expand_variables(std::string text) {
         if (auto* n = variable(base+int(first))) return std::to_string(*n);
         return {};
     };
-    for (size_t i = 0; i < text.size(); ++i) {
-        if (text[i] == '[') {
-            size_t start = i;
-            while (start && ((text[start-1] >= 'a' && text[start-1] <= 'z') || text[start-1] == 'S'))
-                --start;
-            const auto name = start && text[start-1] == '\\'
-                ? std::string_view(text).substr(start,i-start) : std::string_view{};
-            if (stack.size() >= 100) throw std::invalid_argument("Variable nesting limit exceeded");
-            stack.push_back({output.size(),name});
-        } else if (text[i] == ']' && !stack.empty()) {
-            const auto [begin,name] = stack.back();
-            stack.pop_back();
-            if (!name.empty()) {
-                if (auto replacement = resolve(name,std::string_view(output).substr(begin+1))) {
-                    output.resize(begin-name.size()-1);
-                    if (output.size()+replacement->size()+text.size()-i-1 > 65536)
-                        throw std::invalid_argument("String expansion limit exceeded");
-                    output += *replacement;
-                    continue;
+    for (int pass = 0; pass < 4; ++pass) {
+        if (text.find('\\') == std::string::npos) break;
+        std::vector<Reference> stack;
+        std::string output;
+        bool changed = false;
+        for (size_t i = 0; i < text.size(); ++i) {
+            if (text[i] == '[') {
+                size_t start = i;
+                while (start && ((text[start-1] >= 'a' && text[start-1] <= 'z') || text[start-1] == 'S'))
+                    --start;
+                const auto name = start && text[start-1] == '\\'
+                    ? std::string_view(text).substr(start,i-start) : std::string_view{};
+                if (stack.size() >= 100) throw std::invalid_argument("Variable nesting limit exceeded");
+                stack.push_back({output.size(),name});
+            } else if (text[i] == ']' && !stack.empty()) {
+                const auto [begin,name] = stack.back();
+                stack.pop_back();
+                if (!name.empty()) {
+                    if (auto replacement = resolve(name,std::string_view(output).substr(begin+1))) {
+                        output.resize(begin-name.size()-1);
+                        if (output.size()+replacement->size()+text.size()-i-1 > 65536)
+                            throw std::invalid_argument("String expansion limit exceeded");
+                        output += *replacement;
+                        changed = true;
+                        continue;
+                    }
                 }
             }
+            output += text[i];
         }
-        output += text[i];
+        if (!changed || output == text) return output;
+        text = std::move(output);
     }
-    return output;
+    return text;
 }
 } // namespace wolf
