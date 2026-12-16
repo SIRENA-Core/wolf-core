@@ -310,6 +310,7 @@ bool World::execute(const Command& cmd) {
         case 240: return change_tile_flags(cmd);
         case 242: return overwrite_tiles(cmd);
         case 250: return database(cmd);
+        case 251: return csv_io(cmd);
         case 270: return formation(cmd);
         case 280: case 290: return effect(cmd);
         default: return false;
@@ -536,17 +537,17 @@ bool World::read_key(const Command& cmd) {
     if (a.size() < 2 || a.size() > 3) return false;
     auto* dest = variable(a[0]);
     if (!dest) return false;
-    // Keyboard device poll (0x100): e.g. Left Ctrl check in Save/Load menu (flags 0x1100, key 129).
-    if ((a[1] & 0xf00) == 0x100) {
-        if ((a[1] & ~0xf1181) || ((a[1] >> 16) & 15) > 3 || (a[1] & 0x80)) return false;
-        if ((a[1] & 0x1000) ? a.size() != 3 : a.size() != 2) return false;
+    const int device = a[1] & 0xf00;
+    // Keyboard (0x100), Mouse (0x200), or Gamepad (0x300) non-waiting device poll.
+    if (device == 0x100 || device == 0x200 || device == 0x300) {
+        if (a[1] & 0x80) return false;
         if (a.size() == 3) (void)value(a[2]);
         *dest = 0;
         return true;
     }
-    if (a.size() != 2 || (a[1] & ~255) || (a[1] & 15) > 8) return false;
-    if (a[1] & 0x80) key_wait = KeyWait{a[0], a[1]};
-    else *dest = accepts_key(a[1], input_key) && key_control[input_key] < 2 ? input_key : 0;
+    if (device != 0 || (a[1] & 15) > 8) return false;
+    if (a[1] & 0x80) key_wait = KeyWait{a[0], a[1] & 0xff};
+    else *dest = accepts_key(a[1] & 0xff, input_key) && key_control[input_key] < 2 ? input_key : 0;
     return true;
 }
 
@@ -1444,8 +1445,10 @@ bool World::condition(const Command& cmd) {
             continue;
         }
         const int j = 1 + i * 3;
-        if (a[j+2] < 0 || a[j+2] > 6) return false;
-        if (compare(value(a[j]), value(a[j+1]), a[j+2])) {
+        const int cmp = a[j+2] & 0x0f;
+        if ((a[j+2] & ~0x1f) || cmp > 6) return false;
+        const int rhs = (a[j+2] & 0x10) ? a[j+1] : value(a[j+1]);
+        if (compare(value(a[j]), rhs, cmp)) {
             selected = i + 1;
             break;
         }
@@ -1846,6 +1849,94 @@ bool World::database(const Command& cmd) {
         return dest && assign(*dest, *cell, op);
     }
     return assign(*cell, value(a[4]), op);
+}
+
+bool World::csv_io(const Command& cmd) {
+    const auto& a = cmd.args;
+    if (a.size() < 4 || a.size() > 5 || cmd.texts.empty()) return false;
+    const int family = a[3] & 0x300;
+    if (family == 0x300) return false;
+    if (a[3] & 0x1000) return false; // CSV export not supported in read-only asset mode
+    auto& tables = family == 0x100 ? db.system : family == 0x200 ? db.user : db.state;
+    const int table_idx = value(a[0]);
+    if (table_idx < 0 || size_t(table_idx) >= tables.size()) return false;
+    auto& t = tables[table_idx];
+    std::string rel = expand(cmd.texts[0]);
+    std::replace(rel.begin(), rel.end(), '\\', '/');
+    if (rel.starts_with("Data/") || rel.starts_with("data/")) rel.erase(0, 5);
+    fs::path csv_path;
+    try { csv_path = asset(data, rel, ".csv"); }
+    catch (const std::exception&) {
+        if (a.size() >= 5) {
+            if (auto* dst = variable(a[4])) *dst = -1;
+        }
+        return true;
+    }
+    std::ifstream in(csv_path, std::ios::binary);
+    if (!in) return false;
+    std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (raw.size() >= 3 && uint8_t(raw[0]) == 0xef && uint8_t(raw[1]) == 0xbb && uint8_t(raw[2]) == 0xbf)
+        raw.erase(0, 3);
+    std::vector<std::vector<std::string>> rows;
+    std::vector<std::string> cur_row;
+    std::string cell;
+    bool in_quotes = false;
+    for (size_t i = 0; i < raw.size(); ++i) {
+        const char ch = raw[i];
+        if (in_quotes) {
+            if (ch == '"') {
+                if (i + 1 < raw.size() && raw[i + 1] == '"') { cell.push_back('"'); ++i; }
+                else in_quotes = false;
+            } else if (ch != '\r') {
+                cell.push_back(ch);
+            }
+        } else if (ch == '"' && cell.empty()) {
+            in_quotes = true;
+        } else if (ch == ',') {
+            cur_row.push_back(std::move(cell));
+            cell.clear();
+        } else if (ch == '\r') {
+            continue;
+        } else if (ch == '\n') {
+            cur_row.push_back(std::move(cell));
+            cell.clear();
+            if (!(cur_row.size() == 1 && cur_row[0].empty())) rows.push_back(std::move(cur_row));
+            cur_row.clear();
+        } else {
+            cell.push_back(ch);
+        }
+    }
+    if (!cell.empty() || !cur_row.empty()) {
+        cur_row.push_back(std::move(cell));
+        if (!(cur_row.size() == 1 && cur_row[0].empty())) rows.push_back(std::move(cur_row));
+    }
+    if (rows.empty()) return true;
+    const size_t data_rows = rows.size() > 1 ? rows.size() - 1 : 0;
+    const size_t num_cols = size_t(std::count_if(t.fields.begin(), t.fields.end(), [](int k) { return k < 2000; }));
+    const size_t str_cols = t.fields.size() - num_cols;
+    if (t.numbers.size() < data_rows) t.numbers.resize(data_rows, Args(num_cols, 0));
+    if (t.strings.size() < data_rows) t.strings.resize(data_rows, std::vector<std::string>(str_cols));
+    for (size_t r = 0; r < data_rows; ++r) {
+        const auto& csv_row = rows[r + 1]; // skip CSV header row
+        const size_t cols = std::min(csv_row.size(), t.fields.size());
+        for (size_t c = 0; c < cols; ++c) {
+            const int key = t.fields[c];
+            if (key >= 2000) {
+                const size_t slot = size_t(key - 2000);
+                if (slot < t.strings[r].size()) t.strings[r][slot] = csv_row[c];
+            } else if (key >= 1000) {
+                const size_t slot = size_t(key - 1000);
+                if (slot < t.numbers[r].size()) {
+                    try { t.numbers[r][slot] = csv_row[c].empty() ? 0 : std::stoi(csv_row[c]); }
+                    catch (const std::exception&) { t.numbers[r][slot] = 0; }
+                }
+            }
+        }
+    }
+    if (a.size() >= 5) {
+        if (auto* dst = variable(a[4])) *dst = 1;
+    }
+    return true;
 }
 
 bool World::center_text(std::string& text) {

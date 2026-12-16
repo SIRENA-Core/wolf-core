@@ -1456,6 +1456,68 @@ role)"}}
                     s2.place.map_id == 1 && s2.player == saved_pos);
             fs::remove_all(tmp_saves, ec);
         }
+        // Opcode 111 literal RHS flag (0x10), opcode 123 mouse/pad polls,
+        // opcode 290 WOLF 3.x picture effects, and opcode 251 CSV import.
+        {
+            const fs::path tmp_csv_dir = fs::temp_directory_path() / "wolf_csv_test_251";
+            std::error_code ec;
+            fs::remove_all(tmp_csv_dir, ec);
+            fs::create_directories(tmp_csv_dir / "BasicData");
+            {
+                std::ofstream f(tmp_csv_dir / "test_dialog.csv", std::ios::binary);
+                f << "\xef\xbb\xbfText,Speaker\r\n"
+                  << "\"Line1\nLine2\",4\r\n"
+                  << "Hello,7\r\n";
+            }
+            gauge.dismiss();
+            const fs::path orig_data = gauge.data;
+            gauge.data = tmp_csv_dir;
+            Table ut;
+            ut.fields = {2000, 1000};
+            gauge.db.user.push_back(ut);
+            const int uid = int(gauge.db.user.size() - 1);
+            gauge.place.map.events.front().pages.front().commands = {
+                {121, 0, {2000000, 999, 0, 0}, {}},
+                {121, 0, {2000010, 2000000, 0, 4}, {}},
+                {111, 0, {1, 2000010, 2000000, 0x12}, {}},
+                {401, 0, {1}, {}},
+                {121, 1, {2000011, 42, 0, 0}, {}},
+                {499, 0, {}, {}},
+                {123, 0, {2000012, 0x200}, {}},
+                {123, 0, {2000013, 0x300}, {}},
+                {290, 0, {0xc0, 0, 1, 1}, {}},
+                {251, 0, {uid, 0, 0, 0x200, 2000014}, {"Data/test_dialog.csv"}},
+                {101, 0, {}, {R"(\v[11] \v[12] \v[13] \v[14])"}}
+            };
+            gauge.interact();
+            require(!gauge.unsupported && gauge.message == "42 0 0 1");
+            require(gauge.db.user[uid].strings.size() == 2);
+            require(gauge.db.user[uid].strings[0][0] == "Line1\nLine2");
+            require(gauge.db.user[uid].numbers[0][0] == 4);
+            require(gauge.db.user[uid].strings[1][0] == "Hello");
+            require(gauge.db.user[uid].numbers[1][0] == 7);
+            gauge.data = orig_data;
+            fs::remove_all(tmp_csv_dir, ec);
+        }
+        // Official WOLF Format 3 .sav cipher round-trip (encode -> decode) & corruption checks.
+        {
+            NativeSaveEnvelope env;
+            env.header = {0x12, 0x34, 0x00, 0x00, 0x00, 0x56, 85, 0x00, 3, 0x00,
+                          0x00, 7, 0x00, 0x00, 13, 0x00, 0x00, 0x00, 0x00, 0x00};
+            env.identity = "WolfSample3739";
+            env.version = 159;
+            env.snapshot.resize(256);
+            for (size_t i = 0; i < env.snapshot.size(); ++i) env.snapshot[i] = uint8_t((i * 37 + 11) & 0xff);
+            const auto encoded = encode_native_save(env);
+            require(encoded.size() >= 139);
+            const auto decoded = decode_native_save(encoded);
+            require(decoded.identity == env.identity && decoded.version == 159 &&
+                    decoded.snapshot == env.snapshot && decoded.header == env.header);
+            bool sav_rejected = false;
+            try { (void)decode_native_save(std::span(encoded).first(100)); }
+            catch (const std::exception&) { sav_rejected = true; }
+            require(sav_rejected);
+        }
     }
 }
 } // namespace

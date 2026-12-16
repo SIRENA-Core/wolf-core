@@ -1,4 +1,5 @@
 #include "world.hpp"
+#include <lz4.h>
 
 #include <algorithm>
 #include <bit>
@@ -384,4 +385,120 @@ bool World::game_save(const Command& cmd) try {
     *this = std::move(restored);
     return true;
 } catch (const std::exception&) { return false; }
+
+namespace {
+std::array<uint8_t, 128> native_mt_key(uint32_t seed) {
+    std::array<uint32_t, 624> state{};
+    state[0] = seed;
+    for (size_t i = 1; i < 624; ++i)
+        state[i] = 1812433253u * (state[i - 1] ^ (state[i - 1] >> 30)) + uint32_t(i);
+    for (size_t i = 0; i < 624; ++i) {
+        const uint32_t y = (state[i] & 0x80000000u) | (state[(i + 1) % 624] & 0x7fffffffu);
+        state[i] = state[(i + 397) % 624] ^ (y >> 1) ^ ((y & 1u) ? 0x9908b0dfu : 0u);
+    }
+    std::array<uint8_t, 128> out{};
+    for (size_t i = 0; i < 128; ++i) {
+        uint32_t y = state[i];
+        y ^= y >> 11;
+        y ^= (y << 7) & 0x9d2c5680u;
+        y ^= (y << 15) & 0xefc60000u;
+        y ^= y >> 18;
+        out[i] = uint8_t(y & 0xffu);
+    }
+    return out;
+}
+
+uint32_t native_seed(const uint8_t* h) {
+    uint32_t s = (uint32_t(h[0]) << 16) | (uint32_t(h[1]) << 8) | uint32_t(h[5]);
+    s ^= s << 13;
+    s ^= s >> 17;
+    s ^= s << 5;
+    return s;
+}
+} // namespace
+
+NativeSaveEnvelope decode_native_save(std::span<const uint8_t> input) {
+    if (input.size() < 139 || input.size() > max_bytes)
+        throw std::runtime_error("Native save format 3 size outside bounds");
+    if (input[8] != 3 || input[6] != 85)
+        throw std::runtime_error("Only native save format 3 with UTF-8 strings is supported");
+    std::vector<uint8_t> bytes(input.begin(), input.end());
+    const size_t a = 20 + size_t(bytes[11]) % 30;
+    const size_t b = 80 + size_t(bytes[14]) % 40;
+    for (size_t i = 0; i < 20; ++i) std::swap(bytes[a + i], bytes[b + i]);
+    const auto key = native_mt_key(native_seed(bytes.data()));
+    for (size_t i = 20; i < bytes.size(); ++i) bytes[i] ^= key[i % 128];
+    const auto le32 = [&](size_t off) {
+        return uint32_t(bytes[off]) | (uint32_t(bytes[off + 1]) << 8) |
+               (uint32_t(bytes[off + 2]) << 16) | (uint32_t(bytes[off + 3]) << 24);
+    };
+    const size_t expanded = le32(20);
+    const size_t compressed = le32(24);
+    if (expanded > max_bytes || compressed != bytes.size() - 28)
+        throw std::runtime_error("Invalid native save compressed sizes");
+    std::vector<uint8_t> decoded(expanded);
+    if (LZ4_decompress_safe(reinterpret_cast<const char*>(bytes.data() + 28),
+                            reinterpret_cast<char*>(decoded.data()),
+                            int(compressed), int(expanded)) != int(expanded))
+        throw std::runtime_error("Invalid native save LZ4 payload");
+    if (decoded.size() < 6 || decoded[0] != 25)
+        throw std::runtime_error("Native save opening marker missing");
+    const int16_t n = int16_t(uint16_t(decoded[1]) | (uint16_t(decoded[2]) << 8));
+    if (n <= 0 || 5 + size_t(n) > decoded.size())
+        throw std::runtime_error("Invalid native save identity length");
+    const size_t end = 3 + size_t(n);
+    if (decoded[end - 1] != 0 ||
+        std::find(decoded.begin() + 3, decoded.begin() + ptrdiff_t(end - 1), 0) != decoded.begin() + ptrdiff_t(end - 1))
+        throw std::runtime_error("Native save identity is not NUL-terminated");
+    NativeSaveEnvelope env;
+    env.identity.assign(reinterpret_cast<const char*>(decoded.data() + 3), size_t(n - 1));
+    env.version = uint16_t(decoded[end]) | (uint16_t(decoded[end + 1]) << 8);
+    if (env.version > 159)
+        throw std::runtime_error("Native save version exceeds engine limit 159");
+    env.snapshot.assign(decoded.begin() + ptrdiff_t(end + 2), decoded.end());
+    std::copy_n(input.begin(), 20, env.header.begin());
+    return env;
+}
+
+std::vector<uint8_t> encode_native_save(const NativeSaveEnvelope& env) {
+    if (env.header[8] != 3 || env.header[6] != 85 || (env.version != 158 && env.version != 159))
+        throw std::runtime_error("Native save encode requires UTF-8 format-3 version 158/159 header");
+    if (env.identity.size() + 1 > 32767 || env.identity.find('\0') != std::string::npos)
+        throw std::runtime_error("Invalid native save identity");
+    std::vector<uint8_t> plain;
+    plain.reserve(5 + env.identity.size() + 1 + env.snapshot.size());
+    plain.push_back(25);
+    const auto id_len = uint16_t(env.identity.size() + 1);
+    plain.push_back(uint8_t(id_len & 0xffu));
+    plain.push_back(uint8_t((id_len >> 8) & 0xffu));
+    plain.insert(plain.end(), env.identity.begin(), env.identity.end());
+    plain.push_back(0);
+    plain.push_back(uint8_t(env.version & 0xffu));
+    plain.push_back(uint8_t((env.version >> 8) & 0xffu));
+    plain.insert(plain.end(), env.snapshot.begin(), env.snapshot.end());
+    if (plain.size() > max_bytes - 100000)
+        throw std::runtime_error("Native save encoded size bound exceeded");
+    const int bound = LZ4_compressBound(int(plain.size()));
+    std::vector<uint8_t> compressed(size_t(bound > 0 ? bound : 0));
+    const int written = LZ4_compress_default(reinterpret_cast<const char*>(plain.data()),
+                                             reinterpret_cast<char*>(compressed.data()),
+                                             int(plain.size()), bound);
+    if (written <= 0) throw std::runtime_error("Native save LZ4 compression failed");
+    compressed.resize(size_t(written));
+    std::vector<uint8_t> bytes(env.header.begin(), env.header.end());
+    auto push_le32 = [&](uint32_t v) {
+        for (int i = 0; i < 4; ++i) bytes.push_back(uint8_t((v >> (8 * i)) & 0xffu));
+    };
+    push_le32(uint32_t(plain.size()));
+    push_le32(uint32_t(compressed.size()));
+    bytes.insert(bytes.end(), compressed.begin(), compressed.end());
+    if (bytes.size() < 139)
+        throw std::runtime_error("Native save encoded payload too short for format-3 swap");
+    const auto key = native_mt_key(native_seed(bytes.data()));
+    for (size_t i = 20; i < bytes.size(); ++i) bytes[i] ^= key[i % 128];
+    const size_t a = 20 + size_t(bytes[11]) % 30;
+    const size_t b = 80 + size_t(bytes[14]) % 40;
+    for (size_t i = 0; i < 20; ++i) std::swap(bytes[a + i], bytes[b + i]);
+    return bytes;
+}
 } // namespace wolf

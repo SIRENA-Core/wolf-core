@@ -309,6 +309,16 @@ struct Branch {
     bool quit = false;
 };
 
+struct NativeSaveEnvelope {
+    std::string identity;
+    std::uint16_t version = 159;
+    std::vector<std::uint8_t> snapshot;
+    std::array<std::uint8_t, 20> header{};
+};
+
+NativeSaveEnvelope decode_native_save(std::span<const std::uint8_t> input);
+std::vector<std::uint8_t> encode_native_save(const NativeSaveEnvelope& envelope);
+
 // Hosts supply a private directory outside the game. Tests may leave it empty.
 fs::path game_save_dir(const fs::path& base, const fs::path& game);
 Title read_title(const fs::path& data, const fs::path& saves = {});

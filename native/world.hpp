@@ -313,6 +313,7 @@ private:
     bool effect(const Command& cmd);
     bool calculate(const Command& cmd);
     bool database(const Command& cmd);
+    bool csv_io(const Command& cmd);
     int tile_number(int raw);
     bool change_tile_flags(const Command& cmd);
     bool overwrite_tiles(const Command& cmd);

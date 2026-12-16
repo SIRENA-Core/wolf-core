@@ -9,7 +9,7 @@ namespace wolf {
 fs::path asset(const fs::path& data, std::string name, const char* suffix) {
     std::replace(name.begin(), name.end(), '\\', '/');
     if (name.find(':') != std::string::npos || name.find('\0') != std::string::npos)
-        throw std::runtime_error("Invalid resource name");
+        throw std::runtime_error("Invalid resource name: " + name);
     const fs::path relative(std::u8string(name.begin(), name.end()));
     if (relative.has_root_path() || relative.extension() != suffix ||
         std::find(relative.begin(), relative.end(), "..") != relative.end())
@@ -984,6 +984,7 @@ bool World::title_picture(const Command& cmd) {
                 return false;
             layer.file.clear();
         } else if (!data.empty() && !layer.file.empty()) {
+            layer.file = expand_variables(std::move(layer.file));
             try {
                 const auto [iw, ih] = image_dimensions(picture_asset(data, layer.file));
                 if (iw > 0 && ih > 0) {
@@ -1058,6 +1059,12 @@ void World::advance_title(int elapsed, int key) {
         parallel_frame(parallel_issues, budget);
         input_key = 0;
     };
+    if (!stopped() && !unsupported && !wake && !awaiting_key() &&
+        message.empty() && options.empty() && !frames.empty()) {
+        input_key = key > 0 ? key : 0;
+        run_commands(budget);
+        input_key = 0;
+    }
     while (!stopped() && !unsupported && (talking() || on_map()) && title_frame() < target) {
         if (!budget) throw std::runtime_error("Title frame limit exceeded");
         --budget;
@@ -1073,7 +1080,9 @@ void World::advance_title(int elapsed, int key) {
             // its replacement on this frame.
             if (interrupted && title_frame() == target && key == 10) key = 0;
             wake = 0;
+            input_key = (title_frame() == target && key > 0) ? key : 0;
             run_commands(budget);
+            input_key = 0;
         } else if (!unsupported && !talking() && (reserved_common || !reserved_events.empty())) {
             run_commands(budget);
         }

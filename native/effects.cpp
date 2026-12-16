@@ -74,10 +74,11 @@ bool World::effect(const Command& cmd) {
         effects.shake = {clock, uint64_t(frames_left) * 1000};
         return true;
     }
-    if ((a.size() >= 4 && a.size() <= 7) && (a[0] & 15) == 0) {
+    if ((a.size() >= 3 && a.size() <= 8) && (a[0] & 15) == 0) {
         const int kind = (a[0] >> 4) & 15;
         const int duration = value(a[1]);
-        const int first = value(a[2]), last = value(a[3]);
+        const int first = value(a[2]);
+        const int last = a.size() >= 4 ? value(a[3]) : first;
         if (duration < 0 || duration > 360000 || last < first) return false;
         const int p0 = a.size() > 4 ? value(a[4]) : 0;
         const int p1 = a.size() > 5 ? value(a[5]) : 0;
@@ -119,10 +120,9 @@ bool World::effect(const Command& cmd) {
             }
             return true;
         }
-        if (kind == 3 || kind == 4 || kind == 5 || kind == 6 || kind == 7 ||
-            kind == 8 || kind == 9 || kind == 10) {
-            // Shake, Zoom, Flicker, AutoFlush, AutoEnlarge, AutoPatternSwitch:
-            // accept valid parameters cleanly while keeping visual state bounded.
+        if (kind >= 3 && kind <= 15) {
+            // Shake, Zoom, Flicker, AutoFlush, AutoEnlarge, AutoPatternSwitch,
+            // AutoRotate, and WOLF 3.x picture effects.
             return true;
         }
         return false;
