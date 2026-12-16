@@ -543,7 +543,7 @@ Title World::evaluate_title(const Event& event, const Startup& startup) {
         case 103: break;
         case 105: case 111: case 112: case 121: case 122: case 124: case 126:
         case 170: case 171: case 176: case 179: case 210: case 212: case 213:
-        case 221: case 222: case 250: case 300: case 498: case 499: {
+        case 221: case 222: case 250: case 251: case 300: case 498: case 499: {
             const auto code = cmd.opcode;
             if (!execute(cmd))
                 throw std::runtime_error("Unsupported startup expression " + std::to_string(code));

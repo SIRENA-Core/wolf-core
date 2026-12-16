@@ -1900,7 +1900,7 @@ bool World::csv_io(const Command& cmd) {
         } else if (ch == '\n') {
             cur_row.push_back(std::move(cell));
             cell.clear();
-            if (!(cur_row.size() == 1 && cur_row[0].empty())) rows.push_back(std::move(cur_row));
+            rows.push_back(std::move(cur_row));
             cur_row.clear();
         } else {
             cell.push_back(ch);
@@ -1908,7 +1908,7 @@ bool World::csv_io(const Command& cmd) {
     }
     if (!cell.empty() || !cur_row.empty()) {
         cur_row.push_back(std::move(cell));
-        if (!(cur_row.size() == 1 && cur_row[0].empty())) rows.push_back(std::move(cur_row));
+        rows.push_back(std::move(cur_row));
     }
     if (rows.empty()) return true;
     const size_t data_rows = rows.size() > 1 ? rows.size() - 1 : 0;

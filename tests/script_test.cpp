@@ -1596,6 +1596,35 @@ int run_save_cli(const std::string& mode, const fs::path& game, const fs::path& 
                   << " y=" << w.player.y << " gold=" << w.money() << '\n';
         return 0;
     }
+    if (mode == "--trace-custom") {
+        DesktopData assets(game);
+        auto t = read_title(assets.path(), save_dir);
+        require(t.continuation != nullptr);
+        World w = *t.continuation;
+        int f = 0;
+        auto dump = [&](const char* tag) {
+            std::cout << tag << " frame=" << w.title_frame()
+                      << " on_map=" << w.on_map() << " map=" << w.place.map_id
+                      << " talking=" << w.talking() << " wait_key=" << w.awaiting_key()
+                      << " unsup=" << w.unsupported << " p_issues=" << w.parallel_issues.size()
+                      << " tone=(" << w.title_tone()[0] << "," << w.title_tone()[1] << "," << w.title_tone()[2] << ")"
+                      << " layers=" << w.layers().size() << " msg=" << w.message << '\n';
+            for (const auto& p : w.layers())
+                if (!p.file.empty() || !p.text.empty())
+                    std::cout << "  pic id=" << p.id << " op=" << p.alpha(w.title_frame())
+                              << " file=" << p.file << '\n';
+            if (auto iss = w.issue())
+                std::cout << "  issue common=" << iss->common_id << " pc=" << iss->pc << " op=" << iss->opcode << '\n';
+        };
+        w.advance_title(0, 0);
+        dump("init");
+        for (int step = 0; step < 6; ++step) {
+            f += 60; w.advance_title(f, 10);
+            f += 60; w.advance_title(f, 0);
+            dump(("step" + std::to_string(step)).c_str());
+        }
+        return 0;
+    }
     return 2;
 }
 } // namespace

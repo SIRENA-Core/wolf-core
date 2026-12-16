@@ -138,6 +138,7 @@ struct World {
     int title_frame() const { return int(clock / 1000); }
     const auto& layers() const { return startup_pictures; }
     bool fog_enabled() const { return sys.at(61) >= 0; }
+    bool is_holding_black() const { return holding_black; }
     std::array<int,3> title_tone() const {
         return holding_black ? std::array<int,3>{} : effects.screen_tone();
     }
