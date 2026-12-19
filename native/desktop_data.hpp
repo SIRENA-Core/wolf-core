@@ -34,7 +34,8 @@ class DesktopData {
 #ifdef _WIN32
         std::ifstream game_file(directory / "BasicData/Game.dat", std::ios::binary);
         std::array<char,10> header{};
-        if (game_file.read(header.data(), header.size()) && header[9] == 0)
+        if (game_file.read(header.data(), header.size()) &&
+            (header[1] != 'W' || header[9] == 0))
             set_text_decoder(decode_cp932);
 #endif
     }

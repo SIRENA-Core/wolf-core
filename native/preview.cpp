@@ -88,7 +88,15 @@ auto load_title(SDL_Renderer* renderer, const fs::path& path, bool multiply = fa
     };
     std::unique_ptr<stbi_uc,decltype(&stbi_image_free)> pixels(nullptr,stbi_image_free);
     auto image = [&] {
-        if (path.extension() == ".png") return own<SDL_DestroySurface>(SDL_LoadPNG(utf8(path).c_str()));
+        std::array<unsigned char, 4> magic{};
+        {
+            std::ifstream probe(path, std::ios::binary);
+            probe.read(reinterpret_cast<char*>(magic.data()), magic.size());
+        }
+        if (magic[0] == 0x89 && magic[1] == 'P' && magic[2] == 'N' && magic[3] == 'G')
+            return own<SDL_DestroySurface>(SDL_LoadPNG(utf8(path).c_str()));
+        if (magic[0] == 'B' && magic[1] == 'M')
+            return own<SDL_DestroySurface>(SDL_LoadBMP(utf8(path).c_str()));
         const auto size = fs::file_size(path);
         if (!size || size > 32*1024*1024) throw std::runtime_error("Invalid JPEG size");
         std::vector<stbi_uc> bytes(static_cast<size_t>(size));
