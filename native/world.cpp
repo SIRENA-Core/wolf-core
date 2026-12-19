@@ -85,10 +85,21 @@ void World::enable_sample_quest() {
 }
 
 const Event* World::event_at(Point p) const {
+    const Event* range_hit = nullptr;
+    const Event* fallback = nullptr;
     for (const auto& e : place.map.events) {
-        if (e.x == uint32_t(p.x) && e.y == uint32_t(p.y) && active_page(e)) return &e;
+        if (erased_events.contains(e.id)) continue;
+        if (const auto* page = active_page(e)) {
+            if (e.x == uint32_t(p.x) && e.y == uint32_t(p.y)) return &e;
+            if (!range_hit &&
+                std::abs(int(e.x) - p.x) <= page->range_x &&
+                std::abs(int(e.y) - p.y) <= page->range_y)
+                range_hit = &e;
+        } else if (!fallback && e.x == uint32_t(p.x) && e.y == uint32_t(p.y)) {
+            fallback = &e;
+        }
     }
-    return nullptr;
+    return range_hit ? range_hit : fallback;
 }
 
 Point World::follow_origin(Point pixels, int width, int height) const {
@@ -803,7 +814,7 @@ void World::interact() {
             // Keep the symmetric interaction expansion separate.
             const int height = (page->route.settings[4] & 0x20) ? 1 : 0;
             if (std::abs(pos.x-x) > page->range_x + int(front) ||
-                y < pos.y - page->range_y - height || y > pos.y + page->range_y) continue;
+                y < pos.y - page->range_y - height || y > pos.y + page->range_y + (front ? height : 0)) continue;
             // Overlapping pages may include decoration with only the end
             // marker. Prefer a real action at this position, preserving the
             // first match if all pages are empty.

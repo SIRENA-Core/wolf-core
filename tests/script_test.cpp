@@ -500,7 +500,7 @@ role)"}}
         travel.interact();
         require(!travel.unsupported && travel.place.map_id == 2 && travel.waiting());
         travel.update(50);
-        require(!travel.unsupported && travel.place.map_id == 1 && travel.message == "7 0 9");
+        require(!travel.unsupported && travel.place.map_id == 1 && travel.message == "7 9 9");
     }
 
     // Suspending a background patrol must not turn the rest of its planned
@@ -1284,6 +1284,11 @@ role)"}}
         action.commands = {{101,0,{},{"within reach"}}};
         flight.interact();
         require(!flight.talking());
+        action.route.settings[4] = 0x20;
+        flight.interact();
+        require(flight.message == "within reach");
+        flight.interact();
+        action.route.settings[4] = 0;
         action.range_y = 1;
         flight.interact();
         require(flight.message == "within reach");
@@ -1299,6 +1304,34 @@ role)"}}
         require(flight.event_pose(actor,flight.active_page(actor)).half == Point{7,5});
         flight.interact();
         require(flight.message == "still here");
+    }
+
+    // Position event query (124 0x12000) prefers active events (including range_x/range_y)
+    // and falls back to inactive non-erased events; map events using cself outside a common
+    // call fall back to common 0 slots instead of halting.
+    {
+        World q(data,transfer(data,{-1,1,1,1}));
+        Page inactive_page;
+        inactive_page.conditions[0] = 0x21;
+        inactive_page.variables[0] = 1100009;
+        inactive_page.thresholds[0] = 1;
+        Page ranged_page;
+        ranged_page.range_y = 1;
+        Event inactive_ev{20,"inactive",4,5,{inactive_page}};
+        Event ranged_ev{21,"ranged",4,6,{ranged_page}};
+        Event solo_inactive{22,"solo",6,5,{inactive_page}};
+        Event driver{1,"driver",1,1,{Page{}}};
+        driver.pages.front().commands = {
+            {124,0,{count,0x12000,4,5}},
+            {124,0,{count+1,0x12000,6,5}},
+            {123,0,{1600004,0xf0}},
+            {101,0,{},{R"(\v[0] \v[1])"}}};
+        q.place.map.events = {driver, inactive_ev, ranged_ev, solo_inactive};
+        q.player = {1,1};
+        q.interact();
+        require(!q.unsupported && q.awaiting_key());
+        q.press(10);
+        require(!q.unsupported && q.message == "21 22");
     }
 
     // Standard input control distinguishes map actions from scripted input.

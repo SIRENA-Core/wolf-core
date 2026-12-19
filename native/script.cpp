@@ -176,8 +176,14 @@ int* World::variable(int address) {
                 return &locals[{it->origin_map,event_id}][address - 1100000];
         return &locals[{place.name,event_id}][address - 1100000];
     }
-    if (address >= 1000000 && address < 1100000)
+    if (address >= 1000000 && address < 1100000) {
+        for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
+            if (it->call) break;
+            if (!it->origin_map.empty())
+                return &locals[{it->origin_map, uint32_t(address - 1000000) / 10}][address % 10];
+        }
         return &locals[{place.name, uint32_t(address - 1000000) / 10}][address % 10];
+    }
     if (address >= 2000000 && address < 3000000) return &globals[address];
     if (address >= 15000000 && address < 16000000) {
         const uint32_t cid = uint32_t((address - 15000000) / 100);
@@ -190,6 +196,7 @@ int* World::variable(int address) {
         for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
             if (it->call) return &common_values[it->call->id][address - 1600000];
         }
+        return &common_values[0][address - 1600000];
     }
     return nullptr;
 }
@@ -206,6 +213,7 @@ std::string* World::string_variable(int address) {
     if (address >= 1600005 && address <= 1600009) {
         for (auto it = frames.rbegin(); it != frames.rend(); ++it)
             if (it->call) return &common_strings[it->call->id][address - 1600005];
+        return &common_strings[0][address - 1600005];
     }
     return nullptr;
 }
