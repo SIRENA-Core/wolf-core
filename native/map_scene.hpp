@@ -1,15 +1,18 @@
 #pragma once
 #include "world.hpp"
+#include <set>
 #include <utility>
 
 namespace wolf {
 // Scene state, layer ordering and sprite addressing are shared by the two hosts.
 class MapScene {
     Point previous{};
-    std::vector<Point> trail; // preceding leader cells, newest first
     uint64_t started = 0;
+    uint64_t movement_ms = 0;
     int stride = 0;
     bool moving = false;
+    std::optional<Point> base_size;
+    std::set<uint32_t> missing_tiles;
     void chip(uint32_t tile, int x, int y, uint64_t time, uint8_t opacity = 255);
     void actor(const std::string& file, int direction, int pattern, int x, int y, uint8_t opacity,
                std::optional<int64_t> id = {}, bool airborne = false);
@@ -21,16 +24,16 @@ protected:
     void draw_map(int view_w, int view_h, uint64_t now);
 public:
     World world;
-    static constexpr uint64_t duration = World::step_ms;
     MapScene(fs::path data, Destination start) : world(std::move(data), std::move(start)) {}
     explicit MapScene(World&& session) : world(std::move(session)) {}
     virtual ~MapScene() = default;
     bool walking() const { return moving; }
+    const auto& missing_base_tiles() const { return missing_tiles; }
     void step(Facing dir, uint64_t now);
     void update(uint64_t now);
     void reposition(Point cell) {
         world.player = cell;
-        trail.clear();
+        world.gather_followers();
     }
 };
 } // namespace wolf

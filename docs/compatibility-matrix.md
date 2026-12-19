@@ -1,6 +1,6 @@
 # wolf-core Compatibility Matrix
 
-Last updated: 2026-12-16
+Last updated: 2026-12-20
 
 ## Supported Formats & Capabilities
 
@@ -20,10 +20,26 @@ Last updated: 2026-12-16
 
 | # | Game | Version / Format | Resolution | Platform Tested | Verified Flow | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | Official 3.739 Sample (`WolfSample`) | WOLF 3.739, loose `Data/`, JP | 320×240 | Windows + MuMu x86_64 (TYN 1.78 + TAS) | Cold start → title & quit → NPC dialogue → cancel/nested choices → recruit Eddy & Yuichi → normal battles & 100G → generic shop buy & consume → key opens door → dungeon & boss → **normal ending & auto-return to title** (`frame=32366`, 799 inputs, zero debug shortcuts) + **Windows → Android → Windows save round-trip** (`(14,21)` → `(13,21)`) | Full playthrough PASS; Game.exe pixel/audio diff pending |
+| 1 | Official 3.739 Sample (`WolfSample`) | WOLF 3.739, loose `Data/`, JP | 320×240 | Windows + MuMu x86_64 (TYN 1.78 + TAS) | Cold start → title & quit → NPC dialogue → cancel/nested choices → recruit Eddy & Yuichi → normal battles & 100G → generic shop buy & consume → key opens door → dungeon & boss → **normal ending & auto-return to title** (`frame=32366`, 800 inputs, zero debug shortcuts) + **Windows → Android → Windows save round-trip** (`(14,21)` → `(13,21)`) | Full playthrough PASS; Game.exe pixel/audio diff pending |
 | 2 | 《LiEat》 EN 1.06 | WOLF 2.x, DX `Data.wolf`, EN | 320×240 | Windows + MuMu x86_64 (TYN 1.78 + TAS) | Cold start → title → new game → prologue + 72-frame `MOV1` movie → Map 5 → Map 6 → Map 10 Carol's House → `['Lie','Truth']` choice → real turn-based battle victory (`22G`) → in-game Menu Save & Load (`frame=6840`, 214 inputs) + **Windows → Android → Windows save round-trip** (`(8,14)` → `(7,14)`) | Core flow & save round-trip PASS; 30-min soak pending |
-| 3 | 《狂父》汉化 v2.01 (`MadFather201`) | WOLF 2.10, DX `Data.wolf`, CN | 640×480 | Windows + MuMu x86_64 (TYN 1.78 + TAS) | Cold start → title & 3 choices (`GALLERY` locked) → new game → full prologue → children's room investigation & items → hallway & crow save point → Game Over → Return to Title → Continue Load Slot 2 (`frame=22556`) → 2F West Hallway → Dressing Room (`frame=20120`) | Mid-game & return-to-title PASS; normal ending + unlocked `GALLERY` + Game.exe diff pending |
+| 3 | 《狂父》汉化 v2.01 (`MadFather201`) | WOLF 2.10, DX `Data.wolf`, CN | 640×480 | Windows + MuMu x86_64 (TYN 1.78 + TAS) | Cold start → title & 3 choices (`GALLERY` locked) → new game → full prologue → children's room investigation & items → hallway & crow save point → Game Over → Return to Title → Continue Load Slot 2 (`frame=22556`) → 2F West Hallway → Dressing Room (`frame=20120`) | Separate MuMu processes verified the early Doll Room, BAD END (map 48), and the rescue branch through the credits (map 80). Gallery remains locked on both routes. Original player comparison pending. |
 | 4 | `The Crooked Man` v4 | WOLF 3.50+, DX v8 `Data.wolf`, Multi-lang (JP/EN/...) | 320×240 | Windows probe + MuMu x86_64 | DX v8 archive open (752 files), 315 common events, 30,504 commands, `parallel_issues=[]`, cold start → language select → persistent language reload → full Title Screen (`Load/Start/Exit`) → Start → 4-stanza opening poem → live gameplay map (David's apartment) with CSV dialogue (`ふう、ようやく片付いたな！`) | Title & live gameplay opening PASS; deeper playthrough & nested `\udb` expansion pending |
+
+### Mad Father v2.01, MuMu direct debug launch (2026-12-17)
+
+The DATA2 story branch reads the library fairy tale, opens the safe, collects oil, uses the cutter, sends Snowball through the hole and fills the lighter. Both consumables drop from one to zero after the map 14 choice. The player crosses the cleared stairs and saves DATA3 outside the laboratory (25,626 frames, 851 inputs). A separate process loads DATA3, reaches the morgue, picks up a ladder and obtains the chainsaw in the attic (9,114 frames, 273 inputs). Map 9 still reports missing base tiles 573 and 608. The chapel ending and post-ending title remain unverified.
+
+### Mad Father v2.01, MuMu direct debug launch (2026-12-18)
+
+The extended DATA3 run collects the bucket and eye jar first, changing the item selection in the attic. After the chase and two barrel interactions, the player saves DATA4 in the underground hall (14,442 frames, 555 inputs). A fresh process verifies both items and follows the locked door and painting sequence to map 46 (5,400 frames, 270 inputs). The route uses isolated WCS saves and muted playback. The early map 48 visit alone does not establish BAD END.
+
+### Mad Father v2.01, MuMu direct debug launch (2026-12-20)
+
+The story continues from DATA4 through the chapel, mirror and diary to DATA1 on map 39. A new process loads DATA1 and plays through the prison, cave, chandelier, puzzle, incinerator, portal and pursuit. Leaving Maria behind leads to map 35 event 4 (frame 73010, variable 0 = 17) and map 48 event 0 (74870, variable 0 = 500). The replay checks the `BAD END` text picture at 76910, confirms the key wait, then verifies the scripted title return at 77090 and three choices with index 1 at 77570 (2093 inputs). This covers a story ending. Extra content, rendering and audio parity remain open. Map 96 also reports missing tile 381 on the diary route.
+
+### Movement and ending regressions on MuMu (2026-12-20)
+
+Using the game speed table and live autonomous routes, the updated DATA1 replay confirms map 35 event 4 at frame 73400 (variable 0 = 17), the BAD END caption at 77300 and title return at 77480 (77960 frames, 2115 inputs). A separate profile reads Maria's diary before reaching DATA1. Using medicine later changes the branch at the same event (77988, variable 0 = 19). The replay visits map 76, returns to map 35 event 12, reaches map 80 event 1, checks the credits layers and returns to the title at 103410 (103800 frames, 2345 inputs). Both profiles were restarted and tested by selecting GALLERY. The menu remained open and CONTINUE worked. The extra scene on map 95 was not reached.
 
 ## Cross-Platform Save Round-Trip Evidence (2026-12-16)
 
@@ -35,7 +51,7 @@ Last updated: 2026-12-16
 ## Known Limitations / Open Work
 
 - Official `Game.exe` pixel-by-pixel and audio-waveform parity reports for `WolfSample` (3.739) and `MadFather201` (2.10).
-- 《狂父》 v2.01 normal ending & unlocked `GALLERY` title check.
+- 《狂父》 v2.01 extra scene (map 95) and unlocked `GALLERY` (map 101).
 - Full native `.sav` snapshot serialization (beyond Format 3 envelope cipher) for direct `Game.exe` ↔ `wolf-core` `.sav` interchange.
 - Expanding the v2 matrix from 4 to ≥10 independent 2.x/3.x games (≥3 normal endings).
 - 30-minute `LiEat` soak and 2-hour Windows + MuMu x86_64 stability runs; ARM64 real device validation (requires user authorization).

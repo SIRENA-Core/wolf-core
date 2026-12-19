@@ -1,5 +1,6 @@
 #include "world.hpp"
 #include <algorithm>
+#include <cmath>
 
 namespace wolf {
 float Effects::Animation::progress(uint64_t now) const {
@@ -9,7 +10,7 @@ float Effects::Animation::progress(uint64_t now) const {
 }
 
 float Effects::scale() const {
-    return from + (to - from) * zoom.progress(now);
+    return std::lerp(from, to, zoom.progress(now));
 }
 
 std::array<int,3> Effects::screen_tone() const {
@@ -32,10 +33,12 @@ bool Effects::animated() const {
 }
 
 Point Effects::offset() const {
-    // Small horizontal screen shake. The original waveform is not known.
-    if (shake.progress(now) >= 1) return {};
-    constexpr int shift[] = {4, 2, 0, -2, -4, -2, 0, 2};
-    return {shift[(now - shake.start) / 1000 % 8], 0};
+    if (now < shake.start || shake.progress(now) >= 1) return {};
+    // Approximate the waveform with a triangle. Speed level five keeps
+    // the previous eight-frame period. Native amplitudes still need comparison.
+    const int phase = int(((now - shake.start) / 1000 * shake_speed) % 40);
+    const int shift = int(std::lround((std::abs(phase - 20) - 10) * shake_power / 10.0));
+    return shake_horizontal ? Point{shift,0} : Point{0,shift};
 }
 
 Point Effects::offset(int64_t actor) const {
@@ -47,10 +50,14 @@ Point Effects::offset(int64_t actor) const {
 bool World::effect(const Command& cmd) {
     const auto& a = cmd.args;
     if (cmd.opcode == 151) {
-        if (a.size() != 2 || (uint32_t(a[0]) >> 24) > 1) return false;
+        if ((a.size() != 2 && a.size() != 5) || (uint32_t(a[0]) >> 24) > 1) return false;
         const int duration = value(a[1]);
         if (duration < 0 || duration > 360000) return false;
-        std::array<int,3> target{a[0]&255, (a[0]>>8)&255, (a[0]>>16)&255};
+        std::array<int,3> target = a.size() == 5
+            ? std::array<int,3>{std::clamp(value(a[2]), 0, 200),
+                                std::clamp(value(a[3]), 0, 200),
+                                std::clamp(value(a[4]), 0, 200)}
+            : std::array<int,3>{a[0]&255, (a[0]>>8)&255, (a[0]>>16)&255};
         const int peak = *std::max_element(target.begin(),target.end());
         if (peak > 200) return false;
         if (a[0] & 0x1000000) {
@@ -68,9 +75,19 @@ bool World::effect(const Command& cmd) {
         return true;
     }
     if (cmd.opcode == 280) {
-        if (a.size() != 2 || a[0] != 68) return false;
-        int frames_left = value(a[1]);
+        if (a.size() != 2) return false;
+        const auto kind = uint32_t(a[0]) >> 8;
+        const int power = a[0] & 15, speed = (a[0] >> 4) & 15;
+        if (kind > 2 || power > 6 || speed > 6) return false;
+        if (kind == 2) {
+            effects.shake = {};
+            return true;
+        }
+        const int frames_left = value(a[1]);
         if (frames_left < 0) return false;
+        effects.shake_horizontal = kind == 1;
+        effects.shake_power = power + 1;
+        effects.shake_speed = speed + 1;
         effects.shake = {clock, uint64_t(frames_left) * 1000};
         return true;
     }
@@ -132,7 +149,9 @@ bool World::effect(const Command& cmd) {
     if (duration < 0) return false;
     int x = value(a[4]), y = value(a[5]), z = value(a[6]);
     if (a[0] == 2 && !a[2]) {
-        if (z < 100 || z > 400 || x < 0 || x > config.width || y < 0 || y > config.height) return false;
+        // Map zoom is a percentage. Both renderers project the original
+        // viewport, so enlarging it does not allocate a scaled map buffer.
+        if (z < 1 || z > 999999 || x < 0 || x > config.width || y < 0 || y > config.height) return false;
         effects.from = effects.scale();
         effects.to = float(z) / 100;
         effects.center = {x, y};
@@ -145,7 +164,9 @@ bool World::effect(const Command& cmd) {
     if (id >= 0 && std::none_of(place.map.events.begin(),place.map.events.end(),
         [target](const Event& event) { return event.id == target; })) return false;
     if (a[0] == 1) {
-        if (x < 0 || x > 100 || y < 0 || y > 100 || z < 0 || z > 100) return false;
+        // Additive character flash gains can exceed one full copy of the
+        // source sprite. Keep the gain until blending, including during decay.
+        if (x < 0 || x > 300 || y < 0 || y > 300 || z < 0 || z > 300) return false;
         effects.tint = {x, y, z};
         effects.flashing = target;
         effects.flash = {clock, uint64_t(duration) * 1000};

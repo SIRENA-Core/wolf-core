@@ -7,7 +7,13 @@ namespace wolf {
 void MapScene::chip(uint32_t tile, int x, int y, uint64_t time, uint8_t opacity) {
     const int size = world.config.tile_size;
     if (tile < 100000) {
-        blit(world.set.base, int(tile % 8) * size, int(tile / 8) * size, x, y, size, size, opacity);
+        if (!base_size) base_size = dimensions(world.set.base);
+        const int u = int(tile % 8) * size, v = int(tile / 8) * size;
+        if (u + size > base_size->x || v + size > base_size->y) {
+            missing_tiles.insert(tile);
+            return;
+        }
+        blit(world.set.base, u, v, x, y, size, size, opacity);
         return;
     }
     auto index = tile / 100000 - 1;
@@ -67,38 +73,36 @@ void MapScene::actor(const std::string& file, int direction, int pattern, int x,
 void MapScene::step(Facing dir, uint64_t now) {
     if (moving) return;
     previous = world.player;
-    const auto map = world.place.map_id;
     moving = world.step(dir);
-    if (world.place.map_id != map) trail.clear();
     if (moving) {
-        trail.insert(trail.begin(), previous);
-        if (trail.size() > world.followers.size() + 1) trail.pop_back();
         started = now;
+        movement_ms = uint64_t(world.step_frames()) * 1000 / 60;
         stride = 2 - stride;
     }
 }
 
 void MapScene::update(uint64_t now) {
     world.update(now);
-    if (moving && now - started >= duration) {
+    if (moving && now - started >= movement_ms) {
         moving = false;
-        auto before = world.place.name;
         world.arrive(previous);
-        if (world.place.name != before) trail.clear();
     }
 }
 
 void MapScene::draw_map(int view_w, int view_h, uint64_t now) {
+    base_size.reset();
+    missing_tiles.clear();
     const auto& m = world.place.map;
     const int size = world.config.tile_size;
     const auto pixels = world.player_pixels();
     int px = pixels.x, py = pixels.y;
     int pattern = 1;
     if (moving) {
-        int phase = std::min(int(now - started), int(duration));
-        px += (previous.x - world.player.x) * (size - phase * size / int(duration));
-        py += (previous.y - world.player.y) * (size - phase * size / int(duration));
-        if (phase >= 30 && phase < 130) pattern = stride;
+        const auto phase = std::min(now - started, movement_ms);
+        const int remain = size - int(phase * size / movement_ms);
+        px += (previous.x - world.player.x) * remain;
+        py += (previous.y - world.player.y) * remain;
+        if (phase * 16 >= 3 * movement_ms && phase * 16 < 13 * movement_ms) pattern = stride;
     }
     camera = world.camera_origin({px,py}, view_w, view_h);
     auto layers = [&](bool above) {
@@ -117,15 +121,22 @@ void MapScene::draw_map(int view_w, int view_h, uint64_t now) {
     layers(false);
     // Move each follower along the previous party member's path. After a
     // transfer, reveal them one at a time as the leader leaves the entrance.
-    for (size_t i = std::min(world.followers.size(), trail.size()); i > 0; --i) {
+    const auto& trail = world.follower_trail();
+    for (size_t i = world.followers.size(); i > 0; --i) {
         if (world.party_hidden || world.followers[i-1].empty()) continue;
+        if (auto pose = world.routed_follower(i-1)) {
+            actor(pose->graphic,pose->direction,pose->pattern,pose->pixels.x-camera.x,
+                  pose->pixels.y-camera.y,uint8_t(pose->opacity),{},pose->airborne);
+            continue;
+        }
+        if (i > trail.size()) continue;
         const Point end = trail[i-1];
         const Point start = i < trail.size() ? trail[i] : end;
         const auto toward = i > 1 ? trail[i-2] : world.player;
         auto delta = moving && start != end ? Point{end.x-start.x, end.y-start.y}
                                            : Point{toward.x-end.x, toward.y-end.y};
         int direction = delta.x ? (delta.x > 0 ? 6 : 4) : (delta.y > 0 ? 2 : 8);
-        int remain = moving ? size - int(std::min(now-started, duration) * size / duration) : 0;
+        int remain = moving ? size - int(std::min(now-started, movement_ms) * size / movement_ms) : 0;
         actor(world.followers[i-1], direction, pattern,
               end.x*size + (start.x-end.x)*remain - camera.x,
               end.y*size + (start.y-end.y)*remain - camera.y, 255);

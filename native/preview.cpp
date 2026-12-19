@@ -20,6 +20,8 @@
 #include <utility>
 
 namespace {
+// Input spacing for the desktop playback and smoke fixtures.
+constexpr uint64_t playback_interval_ms = 160;
 namespace fs = std::filesystem;
 using namespace wolf;
 
@@ -551,7 +553,7 @@ public:
                         case '.': break;
                         default: throw std::runtime_error("Unknown playback key");
                         }
-                        tick(now + Scene::duration);
+                        tick(now + playback_interval_ms);
                         draw();
                         if (!scene) {
                             if (!branch && !opening) {
@@ -583,7 +585,7 @@ public:
                 for (auto direction : {SDLK_LEFT, SDLK_DOWN, SDLK_RIGHT, SDLK_UP}) {
                     key(direction);
                     if (!scene->walking()) continue;
-                    tick(now + Scene::duration);
+                    tick(now + playback_interval_ms);
                     draw();
                     if (!scene || scene->walking() || vm->player == before || vm->unsupported)
                         throw std::runtime_error("Movement failed");
@@ -762,6 +764,11 @@ public:
                 return true;
             }
             if (k == SDLK_TAB) scene->overview = !scene->overview;
+            if ((k == SDLK_LSHIFT || k == SDLK_RSHIFT) && world.continuous() && !world.talking()) {
+                world.feed_key(12);
+                scene->update(now);
+                play_sounds();
+            }
             if (k == SDLK_UP || k == SDLK_W) scene->step(Facing::up, now);
             if (k == SDLK_DOWN || k == SDLK_S) scene->step(Facing::down, now);
             if (k == SDLK_LEFT || k == SDLK_A) scene->step(Facing::left, now);
@@ -854,7 +861,7 @@ public:
         auto walk = [&](SDL_Keycode direction, int steps) {
             for (int i = 0; i < steps; ++i) {
                 key(direction);
-                tick(now + Scene::duration);
+                tick(now + playback_interval_ms);
                 require(!scene->world.talking());
             }
         };
@@ -970,10 +977,10 @@ public:
         key(SDLK_TAB);
         auto walk = [&](SDL_Keycode k) {
             key(k);
-            tick(now + Scene::duration / 2);
+            tick(now + playback_interval_ms / 2);
             draw();
             check(SDL_RenderPresent(renderer));
-            tick(now + Scene::duration / 2);
+            tick(now + playback_interval_ms / 2);
         };
         auto& world = scene->world;
         require(!world.can_move({0,0}, Facing::up));

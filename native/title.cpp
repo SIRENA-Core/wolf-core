@@ -6,6 +6,47 @@
 #include <vector>
 
 namespace wolf {
+namespace {
+std::string folded_filename(const fs::path& name) {
+    auto key = utf8(name);
+    for (char& c : key)
+        if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+    return key;
+}
+
+bool inside_data(const fs::path& root, const fs::path& path) {
+    const auto relative = path.lexically_relative(root);
+    return !relative.empty() && *relative.begin() != "..";
+}
+
+// Emulate Windows asset lookup on case-sensitive hosts. Only enumerate a
+// directory when the exact spelling is missing, and never guess between aliases.
+fs::path resolve_asset(const fs::path& root, const fs::path& relative) {
+    std::error_code ec;
+    auto exact = fs::canonical(root / relative,ec);
+    if (!ec) return exact;
+    if (ec != std::errc::no_such_file_or_directory)
+        throw fs::filesystem_error("Cannot resolve asset",relative,ec);
+    auto parent = root;
+    for (const auto& part : relative) {
+        auto candidate = parent / part;
+        if (!fs::exists(candidate)) {
+            const auto key = folded_filename(part);
+            bool matched = false;
+            for (const auto& entry : fs::directory_iterator(parent)) {
+                if (folded_filename(entry.path().filename()) != key) continue;
+                if (matched) throw std::runtime_error("Ambiguous asset: " + utf8(relative));
+                candidate = entry.path();
+                matched = true;
+            }
+        }
+        parent = fs::canonical(candidate);
+        if (!inside_data(root,parent)) throw std::runtime_error("Resource outside Data");
+    }
+    return parent;
+}
+}
+
 fs::path asset(const fs::path& data, std::string name, const char* suffix) {
     std::replace(name.begin(), name.end(), '\\', '/');
     if (name.find(':') != std::string::npos || name.find('\0') != std::string::npos)
@@ -15,9 +56,8 @@ fs::path asset(const fs::path& data, std::string name, const char* suffix) {
         std::find(relative.begin(), relative.end(), "..") != relative.end())
         throw std::runtime_error("Invalid relative asset path");
     const auto root = fs::canonical(data);
-    const auto path = fs::canonical(root / relative);
-    const auto inside = path.lexically_relative(root);
-    if (inside.empty() || *inside.begin() == ".." || !fs::is_regular_file(path))
+    const auto path = resolve_asset(root,relative);
+    if (!inside_data(root,path) || !fs::is_regular_file(path))
         throw std::runtime_error("Resource outside Data or not a file");
     return path;
 }
@@ -459,6 +499,9 @@ Title World::evaluate_title(const Event& event, const Startup& startup) {
     title_scene = true;
     sys[13] = 1;
     event_id = event.id;
+    // The startup interpreter enters this page directly. A parallel write
+    // may request a rescan while its menu is open, just as on a normal map.
+    automatic_pages[event.id] = size_t(page - event.pages.data());
     frames.push_back({page->commands, 0, 0});
     Title title;
     // Reuse the map VM's frame stack, comparisons and arithmetic. Stop at the
@@ -805,23 +848,23 @@ bool World::title_picture(const Command& cmd) {
     if (action != 1 && (a[0] & ~allowed)) return false;
     if (action == 3) {
         if (a.size() != (range ? 3u : 2u)) return false;
-        const int last = range ? value(a[2]) : id;
-        if (last < id) return false;
+        int first = id, last = range ? value(a[2]) : id;
+        if (last < first) std::swap(first, last);
         // Only remove the intersecting IDs of a delayed range command.
         size_t splits = 0;
         for (const auto& [when, request] : picture_queue)
-            if (request.first < id && request.last > last) ++splits;
+            if (request.first < first && request.last > last) ++splits;
         if (picture_queue.size() + splits > 2048) return false;
         for (auto it = picture_queue.begin(); it != picture_queue.end();) {
             auto& pending = it->second;
-            if (pending.last < id || pending.first > last) { ++it; continue; }
-            if (pending.first < id) {
+            if (pending.last < first || pending.first > last) { ++it; continue; }
+            if (pending.first < first) {
                 if (pending.last > last) {
                     auto right = pending;
                     right.first = last+1;
                     picture_queue.emplace_hint(std::next(it),it->first,std::move(right));
                 }
-                pending.last = id-1;
+                pending.last = first-1;
             } else if (pending.last > last) pending.first = last+1;
             else { it = picture_queue.erase(it); continue; }
             ++it;
@@ -893,17 +936,18 @@ bool World::title_picture(const Command& cmd) {
             const int opacity = value(a[6]);
             if (opacity < 0 || opacity > 255) return false;
             change.opacity = opacity;
-        } else if (!change.position && !change.pattern && !change.tone && !change.blend &&
-                   !change.scale && !change.angle) return false;
+        }
+        // A zero relative displacement with every other field set to
+        // "unchanged" is valid. It leaves pending fades and slides intact.
         if (range) change.last = value(a[14]);
         else if (a.size() >= 15 && a[14]) return false;
-        if (change.last < id) return false;
+        if (change.last < change.first) std::swap(change.first, change.last);
     } else if (action == 2) {
         change.erase = true;
         if (range ? a.size() != 6 : (a.size() != 3 && a.size() != 4)) return false;
         if (a.size() >= 4) delay = value(a[3]);
         if (range) change.last = value(a[5]);
-        if (change.last < id) return false;
+        if (change.last < change.first) std::swap(change.first, change.last);
     } else if (action == 0 && !range && zoom_mode <= 4) {
         const int type = (a[0] >> 4) & 15;
         if (startup_pictures.size() >= 256) return false;
@@ -1035,11 +1079,14 @@ World World::choose_title(const Title& title, size_t index, int menu_elapsed,
 }
 
 std::optional<ScriptIssue> World::issue() const {
+    if (unsupported && route_issue) return route_issue;
     if (!unsupported || frames.empty()) return {};
     const auto& frame = frames.back();
     uint32_t owner = event_id;
-    for (auto it = frames.rbegin(); it != frames.rend(); ++it)
+    for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
+        if (it->caller_event) break;
         if (it->call) { owner = it->call->id; break; }
+    }
     size_t pc = frame.pc;
     if (pc && frame.program[pc-1].opcode == unsupported) --pc;
     if (pc >= frame.program.size()) return ScriptIssue{owner,pc,unsupported,{}};
@@ -1083,21 +1130,21 @@ void World::advance_title(int elapsed, int key) {
             input_key = (title_frame() == target && key > 0) ? key : 0;
             run_commands(budget);
             input_key = 0;
-        } else if (!unsupported && !talking() && (reserved_common || !reserved_events.empty())) {
+        } else if (!unsupported && !talking() && (check_automatic || reserved_common || !reserved_events.empty())) {
             run_commands(budget);
         }
     }
     if (stopped()) return;
     if (!unsupported && !talking() && on_map() && (queued_key || reserved_common || !reserved_events.empty())) {
         if (queued_key) pulse_parallel();
-        if (reserved_common || !reserved_events.empty()) run_commands(budget);
+        if (check_automatic || reserved_common || !reserved_events.empty()) run_commands(budget);
     }
     if (stopped() || unsupported || !key) return;
     if (!talking()) {
         if (on_map()) {
             queued_key = key;
             pulse_parallel();
-            if (!unsupported && (reserved_common || !reserved_events.empty())) run_commands(budget);
+            if (!unsupported && (check_automatic || reserved_common || !reserved_events.empty())) run_commands(budget);
         }
         return;
     }

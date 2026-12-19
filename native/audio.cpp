@@ -300,6 +300,12 @@ void Audio::play_stream(const fs::path& data, const Sound& effect) {
         return play(data, effect);
     if (streams.size() >= 12) streams.pop_front();
     auto se = std::make_unique<Track>(device, data, effect.file);
+    if (effect.seek_ms) {
+        const auto frame = uint64_t(effect.seek_ms) * se->frequency / 1000;
+        const bool ok = se->mp3 ? drmp3_seek_to_pcm_frame(se->mp3.get(),frame)
+                                : se->decoder && stb_vorbis_seek(se->decoder.get(),unsigned(frame));
+        if (!ok) throw std::runtime_error("Cannot seek sound effect");
+    }
     se->goal = float(effect.volume)/100;
     se->fade_start = clock;
     se->fade_length = uint64_t(effect.fade)*1000/60;
@@ -403,7 +409,9 @@ void Audio::play(const fs::path& data, const Sound& effect) {
     if (effect.file.empty()) { voices.clear(); streams.clear(); return; }
     if (effect.fade && !effect.pan) return play_stream(data, effect);
     const auto& clip = decode(data, effect.file);
-    auto stereo = clip.samples;
+    const auto offset = uint64_t(effect.seek_ms) * clip.frequency / 1000 * 2;
+    if (offset >= clip.samples.size()) return;
+    std::vector<float> stereo(clip.samples.begin()+offset,clip.samples.end());
     const float gain = float(effect.volume) / 100;
     const float pan = float(effect.pan) / 255;
     std::array<float, 2> peak{};

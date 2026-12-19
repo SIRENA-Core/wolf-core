@@ -272,6 +272,7 @@ struct Sound {
     SoundChannel channel = SoundChannel::effect;
     int frame = 0;
     int fade = 0;
+    int seek_ms = 0;
 };
 struct ScriptIssue {
     uint32_t common_id;

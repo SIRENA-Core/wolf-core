@@ -9,6 +9,16 @@
 
 namespace wolf {
 namespace {
+uint32_t next_random(uint32_t state) {
+    // WOLF 942820 Park-Miller LCG, rejecting values > 2_000_000_000.
+    uint32_t next = state ? state : 12345u;
+    do {
+        next = uint32_t((uint64_t(next) * 16807ull) % 2147483647ull);
+        if (!next) next = 1;
+    } while (next > 2000000000u);
+    return next;
+}
+
 bool compare(int a, int b, int mode) {
     switch (mode) {
     case 0: return a > b;
@@ -141,6 +151,12 @@ const Page* World::select_page(const Event& e, const std::array<int,10>* staged)
     return nullptr;
 }
 
+int World::global_number(int index) const {
+    if (index < 0 || index >= 1000000) throw std::out_of_range("Invalid global variable index");
+    const auto it = globals.find(2000000 + index);
+    return it == globals.end() ? 0 : it->second;
+}
+
 int* World::variable(int address) {
     // WOLF encodes database references as a two-digit family, a two-digit
     // table, a four-digit row and a two-digit logical field.
@@ -154,8 +170,12 @@ int* World::variable(int address) {
         return table < tables.size() ? tables[table].numeric_cell(row,field) : nullptr;
     }
     if (address >= 9000000 && address < 9001000) return &sys[address - 9000000];
-    if (address >= 1100000 && address < 1100010)
-        return &locals[{place.name, event_id}][address - 1100000];
+    if (address >= 1100000 && address < 1100010) {
+        for (auto it = frames.rbegin(); it != frames.rend(); ++it)
+            if (!it->origin_map.empty())
+                return &locals[{it->origin_map,event_id}][address - 1100000];
+        return &locals[{place.name,event_id}][address - 1100000];
+    }
     if (address >= 1000000 && address < 1100000)
         return &locals[{place.name, uint32_t(address - 1000000) / 10}][address % 10];
     if (address >= 2000000 && address < 3000000) return &globals[address];
@@ -268,7 +288,7 @@ bool World::execute(const Command& cmd) {
         case 171: case 176:
             if (!cmd.args.empty()) return false;
             for (size_t i = frames.size(); i > 0; --i) {
-                if (frames[i-1].call) break;
+                if (frames[i-1].call_boundary()) break;
                 if (frames[i-1].repeats) {
                     if (cmd.opcode == 171) frames.resize(i-1);
                     else {
@@ -283,7 +303,7 @@ bool World::execute(const Command& cmd) {
         case 173: return erase_event(cmd);
         case 172:
             if (!cmd.args.empty()) return false;
-            while (!frames.empty() && !frames.back().call) frames.pop_back();
+            while (!frames.empty() && !frames.back().call_boundary()) frames.pop_back();
             if (!frames.empty()) finish_frame();
             return true;
         case 180: {
@@ -302,7 +322,7 @@ bool World::execute(const Command& cmd) {
             movement_allowed = cmd.opcode == 230;
             return true;
         case 281: return scroll_camera(cmd);
-        case 210: case 300: return call_common(cmd);
+        case 210: case 300: return call_event(cmd);
         case 211: return reserve_event(cmd);
         case 221: case 222: return save_variable(cmd);
         case 212: return true;
@@ -498,7 +518,9 @@ bool World::variable_plus(const Command& cmd) {
     const auto& a = cmd.args;
     if (a.size() < 3) return false;
     const uint32_t bits = uint32_t(a[1]);
-    if (bits & ~0xff11u) return false;
+    const auto position_query = bits >> 16;
+    if (bits & 0xeeu) return false;
+    if (position_query && (bits & 0xf000) != 0x2000) return false;
     const int dest_addr = (bits & 0x10) ? value(a[0]) : a[0];
     auto* dest = variable(dest_addr);
     if (!dest) return false;
@@ -509,6 +531,16 @@ bool World::variable_plus(const Command& cmd) {
     if (info_type == 1) {
         if (a.size() != 4) return false;
         result = character_value(value(a[2]), a[3]);
+    } else if (info_type == 2) {
+        if (a.size() != 4 || !on_map() || position_query < 1 || position_query > 3) return false;
+        const Point cell{value(a[2]),value(a[3])};
+        if (position_query == 1) {
+            const auto* event = event_at(cell);
+            result = event ? int(event->id) : -1;
+        } else {
+            // Whole-tile passability: 2 checks the tile, 3 includes events.
+            result = !can_stand(cell,position_query == 3);
+        }
     } else if (info_type == 3) {
         if (a.size() != 3) return false;
         result = etc_value(a[2]);
@@ -519,6 +551,7 @@ bool World::variable_plus(const Command& cmd) {
     int next = *dest;
     if (!assign(next, result, op)) return false;
     *dest = (bits & 1) ? std::clamp(next, -999999, 999999) : next;
+    if (in_parallel) check_automatic = true;
     return true;
 }
 
@@ -611,6 +644,7 @@ World::Motion World::initial_motion(const Event& event, const Page* page) {
     const auto& settings = page->route.settings;
     state.speed = settings[1];
     state.animation_speed = settings[0];
+    state.frequency = settings[2];
     state.idle = (settings[4] & 1) != 0;
     state.animate = (settings[4] & 2) != 0;
     state.fixed = (settings[4] & 4) != 0;
@@ -624,60 +658,49 @@ World::Motion World::initial_motion(const Event& event, const Page* page) {
 
 // Compile the entire route before mutating the actor. Unsupported or invalid
 // steps must not leave a partly changed graphic, direction or position.
-bool World::start_route(const Command& cmd) {
-    if (cmd.args.size() != 1 || !cmd.route) return false;
-    const auto flags = cmd.route->settings.back();
-    const auto& steps = cmd.route->steps;
-    if ((flags & ~6) || steps.size() > 4096) return false;
-    size_t first = 0;
-    std::array<int,10> staged{};
-    const int id = value(cmd.args[0]);
-    Event* event = nullptr;
-    Motion initial;
-    Motion* actor = &motion;
-    Point target = player_half();
-    if (id != -2) {
-        if (id < -1) return false;
-        const uint32_t target_id = id == -1 ? event_id : uint32_t(id);
-        auto& events = place.map.events;
-        auto found = std::find_if(events.begin(),events.end(),
-            [&](const auto& e) { return e.id == target_id; });
-        if (found == events.end() || erased_events.contains(target_id)) return false;
-        event = &*found;
-        // Leading substitutions belong to the route target. Select its page
-        // with the new values, committing only after the entire route validates.
-        if (!steps.empty() && steps.front().code == 28) {
-            auto old = locals.find({place.name,event->id});
-            if (old != locals.end()) staged = old->second;
-            for (; first < steps.size() && steps[first].code == 28; ++first) {
-                const auto& args = steps[first].args;
-                if (args.size() != 2 || args[0] < 1100000 || args[0] >= 1100010 ||
-                    args[1] >= 1000000) return false;
-                staged[args[0]-1100000] = args[1];
-            }
-        }
-        const auto* page = select_page(*event,first ? &staged : nullptr);
-        initial = initial_motion(*event,page);
-        auto it = event_motion.find(event->id);
-        if (it != event_motion.end()) initial.remainder = it->second.remainder;
-        actor = it != event_motion.end() && it->second.page == initial.page ? &it->second : &initial;
-        if (actor->speed > 6) return false;
-        target = {2*int(event->x)+actor->remainder.x,2*int(event->y)+actor->remainder.y};
-    }
-    // A new forced route can replace an outstanding delay on this actor.
-    if (clock < actor->end && actor->next < actor->actions.size() && actor->actions[actor->next].code != 47)
-        return false;
-    std::vector<RouteAction> pending;
-    int speed = actor->speed, width = actor->width ? actor->width : config.step_width;
-    bool pass = actor->through;
-    auto at = clock;
+bool World::compile_route(const Motion& actor, const Event* event, uint8_t flags,
+                          std::span<const Step> steps, size_t first,
+                          Point target, uint64_t start_at,
+                          std::vector<RouteAction>& pending, uint64_t& out_at,
+                          size_t* blocked_at, bool* player_contact) {
+    if (blocked_at) *blocked_at = steps.size();
+    int speed = actor.speed, width = actor.width ? actor.width : config.step_width;
+    bool pass = actor.through;
+    auto route_rng = rng_state;
+    auto at = start_at;
     for (size_t i = first; i < steps.size(); ++i) {
         const auto& step = steps[i];
-        const int code = step.code;
-        const bool unary = code == 29 || code == 31 || (code >= 44 && code <= 47);
-        if (step.args.size() != (unary ? 1u : (code == 21 || code == 28) ? 2u : 0u)) return false;
+        int code = step.code;
+        const bool unary = (code >= 29 && code <= 31) || (code >= 44 && code <= 47);
+        const bool binary = code == 21 || code == 28 || code == 54 || code == 55;
+        if (step.args.size() != (unary ? 1u : binary ? 2u : 0u)) return false;
+        int alternate = -1;
+        if (code == 16) {
+            route_rng = next_random(route_rng);
+            code = int(route_rng % (config.directions == 8 ? 8u : 4u));
+        } else if (code == 54 || code == 17 || code == 18) {
+            if (!on_map()) return false;
+            const auto dest = code != 54 ? player_half()
+                : Point{int(int64_t(value(step.args[0])) * 2), int(int64_t(value(step.args[1])) * 2)};
+            const int sign = code == 18 ? -1 : 1;
+            const auto dx = (int64_t(dest.x) - target.x) * sign;
+            const auto dy = (int64_t(dest.y) - target.y) * sign;
+            if (!dx && !dy) continue;
+            if (config.directions == 8 && dx && dy) {
+                code = 4 + (dy < 0 ? 2 : 0) + (dx > 0 ? 1 : 0);
+            } else {
+                const int horizontal = dx < 0 ? 1 : 2, vertical = dy < 0 ? 3 : 0;
+                bool prefer_x = std::abs(dx) > std::abs(dy);
+                if (std::abs(dx) == std::abs(dy)) {
+                    route_rng = next_random(route_rng);
+                    prefer_x = !(route_rng & 1);
+                }
+                code = prefer_x ? horizontal : vertical;
+                if (dx && dy) alternate = prefer_x ? vertical : horizontal;
+            }
+        }
         int arg = unary ? value(step.args.front()) : 0;
-        int slot = -1;
+        int address = -1;
         int duration = 0;
         switch (code) {
         case 0: case 1: case 2: case 3:
@@ -687,18 +710,33 @@ bool World::start_route(const Command& cmd) {
             if (rate <= 0) return false;
             constexpr Point delta[] = {{0,1},{-1,0},{1,0},{0,-1},{-1,1},{1,1},{-1,-1},{1,-1}};
             constexpr Facing dir[] = {Facing::down,Facing::left,Facing::right,Facing::up};
-            const Point to{target.x + width*delta[code].x, target.y + width*delta[code].y};
+            Point to{};
             auto clear = [&] {
+                to = {target.x + width*delta[code].x, target.y + width*delta[code].y};
+                if (uint32_t(to.x) >= place.map.width*2 || uint32_t(to.y) >= place.map.height*2)
+                    return false;
                 if (pass) return true;
-                if (code < 4) return route_passable(target,to,dir[code],event);
+                if (code < 4) return route_passable(target,to,dir[code],event,at,player_contact);
                 const Point across{to.x,target.y}, vertical{target.x,to.y};
                 const Facing x = to.x < target.x ? Facing::left : Facing::right;
                 const Facing y = to.y < target.y ? Facing::up : Facing::down;
-                return route_passable(target,across,x,event) && route_passable(across,to,y,event) &&
-                       route_passable(target,vertical,y,event) && route_passable(vertical,to,x,event);
+                return route_passable(target,across,x,event,at) && route_passable(target,vertical,y,event,at) &&
+                       route_passable(across,to,y,event,at,player_contact) &&
+                       route_passable(vertical,to,x,event,at,player_contact);
             };
-            if (uint32_t(to.x) >= place.map.width*2 || uint32_t(to.y) >= place.map.height*2 || !clear()) {
+            bool passable = clear();
+            if (!passable && alternate >= 0 && !(player_contact && *player_contact)) {
+                code = alternate;
+                passable = clear();
+            }
+            if (!passable) {
                 if (flags & 2) continue;
+                if (blocked_at) {
+                    *blocked_at = i;
+                    rng_state = route_rng;
+                    out_at = at;
+                    return true;
+                }
                 return false;
             }
             target = to;
@@ -710,9 +748,11 @@ bool World::start_route(const Command& cmd) {
             if (!event) return false;
             break;
         case 28:
-            if (!event || step.args[0] < 1100000 || step.args[0] >= 1100010 ||
-                step.args[1] >= 1000000) return false;
-            slot = step.args[0]-1100000;
+        case 55:
+            address = step.args[0];
+            if (!(event && address >= 1100000 && address < 1100010) &&
+                !(address >= 2000000 && address < 3000000)) return false;
+            if (step.args[1] >= 1000000) return false;
             arg = step.args[1];
             break;
         case 21: {
@@ -723,7 +763,7 @@ bool World::start_route(const Command& cmd) {
                 const Point to{target.x+int(dx),target.y+int(dy)};
                 if (to.x < 0 || to.y < 0 || uint32_t(to.x) >= place.map.width*2-1 ||
                     uint32_t(to.y) >= place.map.height*2-1 ||
-                    (!pass && !route_passable(target,to,std::nullopt,event))) {
+                    (!pass && !route_passable(target,to,std::nullopt,event,at))) {
                     if (flags & 2) continue;
                     return false;
                 }
@@ -734,7 +774,7 @@ bool World::start_route(const Command& cmd) {
             duration = 2 * ((distance + 15 - speed) / 2);
             break;
         }
-        case 29: case 31:
+        case 29: case 30: case 31:
             if (arg < 0 || arg > 6) return false;
             if (code == 29) speed = arg;
             break;
@@ -765,39 +805,281 @@ bool World::start_route(const Command& cmd) {
         default: return false;
         }
         const auto end = at + uint64_t(duration)*1000;
-        if (end - clock > 360000000) return false;
-        pending.push_back({at,end,code,arg,target,slot});
+        if (end - start_at > 360000000) return false;
+        pending.push_back({at,end,code,arg,target,address});
         at = end;
     }
-    if (first) locals[{place.name,event->id}] = staged;
-    if (actor == &initial) actor = &event_motion.insert_or_assign(event->id, std::move(initial)).first->second;
-    if (!event) actor->direction = int(facing);
+    rng_state = route_rng;
+    out_at = at;
+    return true;
+}
+
+bool World::start_route(const Command& cmd) {
+    if (cmd.args.size() != 1 || !cmd.route) return false;
+    const auto flags = cmd.route->settings.back();
+    const auto& steps = cmd.route->steps;
+    const bool repeat = flags & 1;
+    if ((flags & ~7) || (repeat && (flags & 4)) || steps.size() > 4096) return false;
+    bool static_repeat = repeat;
+    if (repeat) {
+        for (const auto& step : steps) {
+            const auto code = step.code;
+            if ((code < 8 || code > 11) && code != 45 && code != 47 &&
+                (code < 50 || code > 52)) {
+                static_repeat = false;
+                break;
+            }
+        }
+    }
+    size_t first = 0;
+    std::array<int,10> staged{};
+    const int id = value(cmd.args[0]);
+    Event* event = nullptr;
+    Motion initial;
+    Motion* actor = &motion;
+    Point target = player_half();
+    std::optional<size_t> follower;
+    Point origin{};
+    if (id <= -3 && id >= -7) {
+        follower = size_t(-3-id);
+        // A script can assign a graphic to an initially empty party slot.
+        if (auto it = follower_motion.find(*follower); it != follower_motion.end()) {
+            actor = &it->second.route;
+            target = it->second.half;
+        } else {
+            actor = &initial;
+            initial.direction = int(facing);
+            if (*follower < trail.size() && *follower < followers.size()) {
+                const auto cell = trail[*follower];
+                target = {2*cell.x,2*cell.y};
+            }
+            origin = target;
+        }
+    } else if (id != -2) {
+        if (id < -1) return false;
+        const uint32_t target_id = id == -1 ? event_id : uint32_t(id);
+        auto& events = place.map.events;
+        auto found = std::find_if(events.begin(),events.end(),
+            [&](const auto& e) { return e.id == target_id; });
+        if (found == events.end()) return false;
+        event = &*found;
+        // Leading substitutions belong to the route target. Select its page
+        // with the new values, committing only after the entire route validates.
+        if (!steps.empty() && (steps.front().code == 28 || steps.front().code == 55)) {
+            auto old = locals.find({place.name,event->id});
+            if (old != locals.end()) staged = old->second;
+            for (; first < steps.size() && (steps[first].code == 28 || steps[first].code == 55); ++first) {
+                const auto& args = steps[first].args;
+                if (args.size() != 2 || args[1] >= 1000000) return false;
+                if (args[0] < 1100000 || args[0] >= 1100010) break;
+                if (steps[first].code == 55)
+                    staged[args[0]-1100000] = int(uint32_t(staged[args[0]-1100000]) + uint32_t(args[1]));
+                else staged[args[0]-1100000] = args[1];
+            }
+        }
+        // Pure assignments need no motion state. A parallel caller may still
+        // send a timed route to an erased event. Execute it normally while
+        // select_page and visible_event keep the actor hidden and non-solid.
+        if (erased_events.contains(target_id) && first && first == steps.size()) {
+            locals[{place.name,target_id}] = staged;
+            return true;
+        }
+        const auto* page = select_page(*event,first ? &staged : nullptr);
+        initial = initial_motion(*event,page);
+        auto it = event_motion.find(event->id);
+        if (it != event_motion.end()) initial.remainder = it->second.remainder;
+        actor = it != event_motion.end() && it->second.page == initial.page ? &it->second : &initial;
+        if (actor->speed > 6) return false;
+        target = {2*int(event->x)+actor->remainder.x,2*int(event->y)+actor->remainder.y};
+    }
+    std::vector<RouteAction> pending;
+    auto at = clock;
+    // Replacing a route cancels its wait and unstarted commands. A walk
+    // or jump already in progress still owns its interpolation and landing.
+    if (actor->next < actor->actions.size()) {
+        const auto& current = actor->actions[actor->next];
+        if (current.at <= clock && clock < current.end && current.code != 47) {
+            if (static_repeat) return false;
+            pending.push_back(current);
+            target = current.target;
+            at = current.end;
+        }
+    }
+    const auto iter_start = at;
+    size_t blocked_at = steps.size();
+    if (!compile_route(*actor, event, flags, steps, first, target, iter_start, pending, at,
+                       repeat ? nullptr : &blocked_at))
+        return false;
+    if (static_repeat && at == clock) return false;
+    if (blocked_at < steps.size()) {
+        const Point wait_pos = pending.empty() ? target : pending.back().target;
+        pending.push_back({at, at + 1000, 47, 1, wait_pos, -1});
+        at += 1000;
+    } else if (repeat && !static_repeat && at == iter_start) {
+        if (pending.empty() && !(flags & 2)) return false;
+        pending.push_back({at, at + 1000, 47, 1, target, -1});
+        at += 1000;
+    }
+    if (first) {
+        locals[{place.name,event->id}] = staged;
+        check_automatic = true;
+    }
+    if (follower) {
+        if (actor == &initial)
+            actor = &follower_motion.emplace(*follower,FollowerMotion{std::move(initial),origin}).first->second.route;
+    } else if (actor == &initial) {
+        actor = &event_motion.insert_or_assign(event->id, std::move(initial)).first->second;
+    } else if (!event) actor->direction = int(facing);
     actor->actions = std::move(pending);
     actor->next = 0;
-    actor->end = at;
+    actor->autonomous = false;
+    actor->repeat = repeat;
+    actor->repeat_flags = repeat && !static_repeat ? flags : 0;
+    actor->repeat_steps = repeat && !static_repeat
+        ? std::vector<Step>(steps.begin() + first, steps.end())
+        : std::vector<Step>{};
+    actor->pending_flags = blocked_at < steps.size() ? flags : 0;
+    actor->pending_steps = blocked_at < steps.size()
+        ? std::vector<Step>(steps.begin() + blocked_at, steps.end())
+        : std::vector<Step>{};
+    actor->end = repeat ? 0 : at;
     if ((flags & 4) && at > clock) wake = at;
-    advance_actor(*actor,event);
+    advance_actor(*actor,event,follower);
     return true;
 }
 
 uint64_t World::routes_end() const {
     uint64_t at = motion.end;
-    for (const auto& [id,state] : event_motion) at = std::max(at,state.end);
+    if (!motion.pending_steps.empty()) at = std::max(at, clock + 1000);
+    for (const auto& [index,member] : follower_motion) {
+        at = std::max(at,member.route.end);
+        if (!member.route.pending_steps.empty()) at = std::max(at, clock + 1000);
+    }
+    for (const auto& [id,state] : event_motion) {
+        if (!state.autonomous) {
+            at = std::max(at,state.end);
+            if (!state.pending_steps.empty()) at = std::max(at, clock + 1000);
+        }
+    }
     return at;
+}
+
+// Page frequency counts stationary frames before a stride. Forced routes
+// run on their own clock and explicit waits don't change the frequency.
+static uint64_t idle_delay(int frequency) {
+    const auto n = uint64_t(std::clamp(frequency, 0, 6));
+    return n * n * 20000;
+}
+
+bool World::advance_autonomous(Motion& state, Event& event, const Page& page) {
+    const auto& route = page.route;
+    const auto flags = route.settings[5];
+    const auto& steps = route.steps;
+    if (state.next < state.actions.size() || clock < state.end) return false;
+    if (state.auto_pc == steps.size()) {
+        if (!(flags & 1)) return false;
+        state.auto_pc = 0;
+    }
+    // Resolve only the next instruction. Chasing, collisions and page writes
+    // depend on the live scene, not on where the player stood at map entry.
+    while (state.auto_pc < steps.size()) {
+        const auto& step = steps[state.auto_pc];
+        const Point cur{2 * int(event.x) + state.remainder.x, 2 * int(event.y) + state.remainder.y};
+        state.actions.clear();
+        state.next = 0;
+        uint64_t end = clock;
+        size_t blocked_at = 1;
+        bool contact = false;
+        Step direction{};
+        const Step* command = &step;
+        if (step.code == 60 && step.args.size() == 2) {
+            const Point cell{value(step.args[0]),value(step.args[1])};
+            if (uint32_t(cell.x) < place.map.width && uint32_t(cell.y) < place.map.height) {
+                const Point goal{cell.x*2,cell.y*2};
+                if (cur == goal) {
+                    ++state.auto_pc;
+                    continue;
+                }
+                const int width = state.width ? state.width : config.step_width;
+                const auto next = path_step(event,cur,goal,width);
+                if (!next) {
+                    if (flags & 2) ++state.auto_pc;
+                    state.end = clock + 1000 + idle_delay(state.frequency);
+                    return false;
+                }
+                direction.code = *next;
+                command = &direction;
+            }
+        }
+        if (state.speed < 0 || state.speed > 6 ||
+            !compile_route(state, &event, flags, std::span(command,1), 0, cur, clock,
+                           state.actions, end, &blocked_at, &contact)) {
+            Args args{int(state.page),step.code};
+            args.insert(args.end(),step.args.begin(),step.args.end());
+            unsupported = 201;
+            route_issue = ScriptIssue{event.id,state.auto_pc,unsupported,std::move(args)};
+            return false;
+        }
+        if (blocked_at == 1 && step.code != 60) ++state.auto_pc;
+        const bool stride = step.code <= 7 || (step.code >= 16 && step.code <= 21) ||
+                            step.code == 53 || step.code == 54 || step.code == 60;
+        if (!state.actions.empty()) advance_actor(state,&event);
+        if (unsupported) return false;
+        if (stride || end > clock || !blocked_at) {
+            state.end = std::max(clock + 1000,end) + (stride ? idle_delay(state.frequency) : 0);
+            return contact && page.trigger == 4;
+        }
+        if (step.code == 28 || step.code == 55) {
+            if (active_page(event) != &page) return false;
+        }
+    }
+    // Yield even when a repeating page only changes direction or variables.
+    state.end = clock + 1000 + idle_delay(state.frequency);
+    return false;
 }
 
 void World::advance_route() {
     if (motion.next < motion.actions.size()) advance_actor(motion,nullptr);
-    if (event_motion.empty()) return;
+    for (auto& [index,member] : follower_motion) {
+        auto& state = member.route;
+        if (state.next < state.actions.size()) advance_actor(state,nullptr,index);
+    }
+    const bool allow_auto = on_map() && can_walk();
     for (auto& event : place.map.events) {
         auto it = event_motion.find(event.id);
-        if (it == event_motion.end()) continue;
-        auto& state = it->second;
-        if (state.next < state.actions.size()) advance_actor(state,&event);
+        const Page* page = allow_auto ? active_page(event) : nullptr;
+        const size_t page_idx = page ? size_t(page - event.pages.data()) : event.pages.size();
+        if (it != event_motion.end()) {
+            auto& state = it->second;
+            if (state.autonomous && (!page || state.page != page_idx)) {
+                state.actions.clear();
+                state.next = 0;
+                state.end = 0;
+                state.autonomous = false;
+            } else if (state.next < state.actions.size()) {
+                advance_actor(state,&event);
+                if (unsupported) return;
+            }
+        }
+        if (!page || page->route.settings[3] != 1 || page->route.steps.empty()) continue;
+        if (it == event_motion.end() || !it->second.autonomous) {
+            if (it != event_motion.end() && (it->second.repeat || it->second.end > clock)) continue;
+            Motion m = initial_motion(event,page);
+            if (it != event_motion.end()) m.remainder = it->second.remainder;
+            m.autonomous = true;
+            m.end = clock + idle_delay(m.frequency);
+            it = event_motion.insert_or_assign(event.id,std::move(m)).first;
+        }
+        if (advance_autonomous(it->second,event,*page) && !talking()) {
+            // A touch event may replace the map and invalidate the iterator.
+            trigger(event);
+            return;
+        }
+        if (unsupported) return;
     }
 }
 
-void World::advance_actor(Motion& state, Event* event) {
+void World::advance_actor(Motion& state, Event* event, std::optional<size_t> follower) {
     constexpr int directions[] = {2,4,6,8};
     while (state.next < state.actions.size()) {
         auto& a = state.actions[state.next];
@@ -820,7 +1102,8 @@ void World::advance_actor(Motion& state, Event* event) {
             if (event) {
                 event->x = uint32_t(a.target.x/2);
                 event->y = uint32_t(a.target.y/2);
-            } else player = {a.target.x/2, a.target.y/2};
+            } else if (follower) follower_motion.at(*follower).half = a.target;
+            else player = {a.target.x/2, a.target.y/2};
             state.remainder = {a.target.x%2, a.target.y%2};
             break;
         case 8: case 9: case 10: case 11: state.direction = directions[a.code-8]; break;
@@ -837,8 +1120,21 @@ void World::advance_actor(Motion& state, Event* event) {
             state.direction = std::abs(dx) > std::abs(dy) ? (dx < 0 ? 4 : 6) : (dy < 0 ? 8 : 2);
             break;
         }
-        case 28: locals[{place.name,event->id}].at(a.slot) = a.arg; break;
+        case 28:
+            if (a.address >= 2000000) globals[a.address] = a.arg;
+            else locals[{place.name,event->id}].at(a.address-1100000) = a.arg;
+            check_automatic = true;
+            break;
+        case 55: {
+            auto& dest = a.address >= 2000000 ? globals[a.address]
+                : locals[{place.name,event->id}].at(a.address-1100000);
+            dest = int(uint32_t(dest) + uint32_t(a.arg));
+            check_automatic = true;
+            break;
+        }
         case 29: state.speed = a.arg; break;
+        // The interval applies to autonomous dispatch, never to forced waits.
+        case 30: state.frequency = a.arg; break;
         case 31: state.animation_speed = a.arg; break;
         case 32: case 33:
             state.idle = a.code == 32;
@@ -850,6 +1146,10 @@ void World::advance_actor(Motion& state, Event* event) {
         case 40: case 41: state.above = a.code == 40; break;
         case 44:
             if (event) state.graphic = db.system.at(8).strings.at(a.arg).at(0);
+            else if (follower) {
+                if (*follower >= followers.size()) followers.resize(*follower+1);
+                followers[*follower] = db.system.at(8).strings.at(a.arg).at(0);
+            }
             else hero = db.system.at(8).strings.at(a.arg).at(0);
             break;
         case 45: state.opacity = a.arg; break;
@@ -864,8 +1164,72 @@ void World::advance_actor(Motion& state, Event* event) {
         case 50: case 51: case 52: state.pattern = a.code-50; break;
         }
         ++state.next;
+        if (state.next == state.actions.size() && !state.pending_steps.empty()) {
+            const Point cur = event
+                ? Point{2 * int(event->x) + state.remainder.x, 2 * int(event->y) + state.remainder.y}
+                : follower ? follower_motion.at(*follower).half : player_half();
+            const uint64_t next_at = a.end + 1000;
+            std::vector<RouteAction> next_actions;
+            uint64_t out_at = next_at;
+            size_t next_blocked = state.pending_steps.size();
+            if (!compile_route(state, event, state.pending_flags, state.pending_steps, 0,
+                               cur, next_at, next_actions, out_at, &next_blocked)) {
+                state.pending_steps.clear();
+            } else if (next_blocked < state.pending_steps.size()) {
+                const Point wait_pos = next_actions.empty() ? cur : next_actions.back().target;
+                next_actions.push_back({out_at, out_at + 1000, 47, 1, wait_pos, -1});
+                out_at += 1000;
+                state.pending_steps.erase(state.pending_steps.begin(),
+                                          state.pending_steps.begin() + next_blocked);
+                state.actions = std::move(next_actions);
+                state.next = 0;
+                state.end = state.repeat ? 0 : out_at;
+            } else {
+                state.pending_steps.clear();
+                state.actions = std::move(next_actions);
+                state.next = 0;
+                state.end = state.repeat ? 0 : out_at;
+            }
+        } else if (state.repeat && state.next == state.actions.size()) {
+            if (state.repeat_steps.empty()) {
+                // Rewind on completion and dispatch again on the next frame.
+                const auto period = a.end - state.actions.front().at + 1000;
+                const auto shift = ((clock - a.end) / period + 1) * period;
+                for (auto& action : state.actions) {
+                    action.at += shift;
+                    action.end += shift;
+                }
+                state.next = 0;
+            } else {
+                const Point cur = event
+                    ? Point{2 * int(event->x) + state.remainder.x, 2 * int(event->y) + state.remainder.y}
+                    : follower ? follower_motion.at(*follower).half : player_half();
+                constexpr uint64_t gap = 1000;
+                const uint64_t next_at = a.end + gap;
+                std::vector<RouteAction> next_actions;
+                uint64_t out_at = next_at;
+                size_t next_blocked = state.repeat_steps.size();
+                if (!compile_route(state, event, state.repeat_flags, state.repeat_steps, 0,
+                                   cur, next_at, next_actions, out_at, &next_blocked)) {
+                    next_actions.clear();
+                    next_actions.push_back({next_at, next_at + gap, 47, int(gap / 1000), cur, -1});
+                } else if (next_blocked < state.repeat_steps.size()) {
+                    const Point wait_pos = next_actions.empty() ? cur : next_actions.back().target;
+                    next_actions.push_back({out_at, out_at + 1000, 47, 1, wait_pos, -1});
+                    out_at += 1000;
+                    state.pending_flags = state.repeat_flags;
+                    state.pending_steps.assign(state.repeat_steps.begin() + next_blocked,
+                                               state.repeat_steps.end());
+                } else if (next_actions.empty() || out_at == next_at) {
+                    next_actions.clear();
+                    next_actions.push_back({next_at, next_at + gap, 47, int(gap / 1000), cur, -1});
+                }
+                state.actions = std::move(next_actions);
+                state.next = 0;
+            }
+        }
     }
-    if (!event) {
+    if (!event && !follower) {
         facing = Facing(state.direction);
         above_tiles = state.above;
     }
@@ -922,6 +1286,16 @@ int World::route_pattern(const Motion& state, int fallback) const {
 }
 
 Point World::player_pixels() const { return route_pixels(motion,player_half(),true); }
+std::optional<World::ActorPose> World::routed_follower(size_t index) const {
+    auto it = follower_motion.find(index);
+    if (it == follower_motion.end() || index >= followers.size()) return std::nullopt;
+    const auto& [state,half] = it->second;
+    auto pixels = route_pixels(state,half,true);
+    const auto height = route_height(state);
+    pixels.y -= height;
+    return ActorPose{half,pixels,state.direction,route_pattern(state,state.pattern),
+                     state.opacity,state.above,followers[index],-1,height > 0};
+}
 int World::jump_height() const { return route_height(motion); }
 int World::player_pattern(int fallback) const {
     return route_pattern(motion, motion.animate && fallback != 1 ? fallback : motion.pattern);
@@ -934,7 +1308,7 @@ bool World::erase_event(const Command& cmd) {
     const auto id = target == -2 ? event_id : uint32_t(target);
     const auto& events = place.map.events;
     auto it = std::find_if(events.begin(),events.end(),[id](const Event& e){ return e.id == id; });
-    if (it == events.end()) return false;
+    if (it == events.end()) return true;
     if (erased_events.contains(id)) return true;
     // Freeze the visible sprite before cancelling its route. The executing
     // frame owns its program, so self-erasure can finish the current command list.
@@ -1058,7 +1432,7 @@ void World::parallel_frame(std::vector<ScriptIssue>& issues, unsigned& budget) {
         if (!budget) throw std::runtime_error("Parallel execution limit exceeded");
         --budget;
         auto& task = parallel[event.id];
-        if (task.failed || task.key_wait || task.wake > clock) continue;
+        if (task.failed || task.wake > clock) continue;
         if (task.stack.empty()) {
             if (trigger == 2) {
                 const int address = event.condition_address;
@@ -1073,6 +1447,7 @@ void World::parallel_frame(std::vector<ScriptIssue>& issues, unsigned& budget) {
                 }
                 if (!compare(lhs, event.condition_value, event.trigger >> 4)) continue;
             }
+            task.current_event = event_id;
             task.stack.push_back({event.program, 0, 0, Call{event.id}});
         }
         run_parallel(task,event.id,issues,budget);
@@ -1094,24 +1469,35 @@ void World::parallel_frame(std::vector<ScriptIssue>& issues, unsigned& budget) {
             task = {};
             task.page = index;
         }
-        if (task.failed || task.key_wait || task.wake > clock) continue;
-        if (task.stack.empty()) task.stack.push_back({page->commands,0,0});
-        const auto foreground = event_id;
-        event_id = event.id;
+        if (task.failed || task.wake > clock) continue;
+        if (task.stack.empty()) {
+            task.current_event = event.id;
+            task.stack.push_back({page->commands,0,0});
+        }
         run_parallel(task,event.id,issues,budget);
-        event_id = foreground;
     }
 }
 
 void World::run_parallel(Parallel& task, uint32_t owner, std::vector<ScriptIssue>& issues,
                          unsigned& budget) {
+    if (task.key_wait && (!accepts_key(task.key_wait->mask,input_key) || key_control[input_key] == 2))
+        return;
     task.wake = 0;
     foreground_busy = talking();
     in_parallel = true;
+    // A nested map page may yield and resume in another frame.
+    std::swap(event_id,task.current_event);
     frames.swap(task.stack);
     std::swap(wake, task.wake);
     key_wait.swap(task.key_wait);
-    run_commands(budget, &task);
+    if (key_wait) {
+        // Resolve the destination in this task's map/common call context.
+        if (auto* dest = variable(key_wait->destination)) *dest = input_key;
+        else unsupported = 123;
+        key_wait.reset();
+        check_automatic = true;
+    }
+    if (!unsupported) run_commands(budget, &task);
     key_wait.swap(task.key_wait);
     if (unsupported) {
         task.failed = true;
@@ -1128,12 +1514,14 @@ void World::run_parallel(Parallel& task, uint32_t owner, std::vector<ScriptIssue
             }
         }
         for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
+            if (it->caller_event) { owner = event_id; break; }
             if (it->call) { owner = it->call->id; break; }
         }
         issues.push_back({owner, pc, unsupported, std::move(args)});
         unsupported = 0;
     }
     frames.swap(task.stack);
+    std::swap(event_id,task.current_event);
     std::swap(wake, task.wake);
     in_parallel = false;
 }
@@ -1153,16 +1541,10 @@ std::string World::inventory() const {
 }
 
 int World::random_inclusive(int a, int b) {
-    // WOLF 942820 Park-Miller LCG, rejecting values > 2_000_000_000.
-    uint32_t next = rng_state ? rng_state : 12345u;
-    do {
-        next = uint32_t((uint64_t(next) * 16807ull) % 2147483647ull);
-        if (!next) next = 1;
-    } while (next > 2000000000u);
-    rng_state = next;
+    rng_state = next_random(rng_state);
     const int64_t lo = std::min(a, b), hi = std::max(a, b);
     const uint64_t width = uint64_t(hi - lo) + 1ull;
-    return int(lo + int64_t(uint64_t(next) % width));
+    return int(lo + int64_t(uint64_t(rng_state) % width));
 }
 
 bool World::calculate(const Command& cmd) {
@@ -1186,13 +1568,26 @@ bool World::calculate(const Command& cmd) {
         for (auto [target,next] : targets) *target = next;
         return true;
     }
-    // Some legacy single-target commands retain three unused zero fields.
-    // Never reinterpret a truncated range or a nonzero extension as padding.
-    if (a.size() != 4 && !(a.size() == 7 && !a[4] && !a[5] && !a[6])) return false;
+    if (a.size() != 4 && a.size() != 7) return false;
     const int flags = a[3];
     const int operation = flags & ~0x7d;
     if ((flags & 0x24) == 0x24 || (flags & 0x48) == 0x48) return false;
-    int* dest = variable((flags & 16) ? value(a[0]) : a[0]);
+    int* dest = nullptr;
+    if (a.size() == 7 && a[0] == 1100000000) {
+        // The extended mutable database form names a logical field.
+        // Resolve each component separately so an invalid index cannot
+        // carry into the next row or table of a packed address.
+        const auto table = size_t(value(a[4]));
+        const auto row = size_t(value(a[5]));
+        const auto field = size_t(value(a[6]));
+        if (table >= db.state.size()) return false;
+        dest = db.state[table].numeric_cell(row,field);
+        if (dest && (flags & 16)) dest = variable(*dest);
+    } else {
+        // Some legacy single-target commands retain three zero fields.
+        if (a.size() == 7 && (a[4] || a[5] || a[6])) return false;
+        dest = variable((flags & 16) ? value(a[0]) : a[0]);
+    }
     if (!dest) return false;
     auto operand_value = [&](int raw, int literal, int indirect) {
         if (flags & literal) return raw;
@@ -1202,6 +1597,15 @@ bool World::calculate(const Command& cmd) {
     int operand = operand_value(a[1], 4, 32);
     int rhs = operand_value(a[2], 8, 64);
     int result = *dest;
+    if (operation == 0xf900) {
+        double deg = (operand || rhs)
+            ? std::atan2(double(rhs), double(operand)) * (1800.0 / 3.14159265358979323846)
+            : 0.0;
+        if (deg < 0.0) deg += 3600.0;
+        *dest = int(std::lround(deg)) % 3600;
+        if (in_parallel) check_automatic = true;
+        return true;
+    }
     if (flags & 1) {
         int64_t rhs_val = operand;
         const int rhs_op = operation >> 12;
@@ -1256,6 +1660,7 @@ bool World::calculate(const Command& cmd) {
             result = int(std::clamp<int64_t>(out, -999999, 999999));
         }
         *dest = result;
+        if (in_parallel) check_automatic = true;
         return true;
     }
     if (operation == 0x800 && !rhs) {
@@ -1287,6 +1692,7 @@ bool World::calculate(const Command& cmd) {
         if (!assign(result, operand, (operation >> 8) & 7)) return false;
     }
     *dest = flags & 1 ? std::clamp(result, -999999, 999999) : result;
+    if (in_parallel) check_automatic = true;
     return true;
 }
 
@@ -1309,7 +1715,7 @@ bool World::loop(const Command& cmd) {
 
 bool World::sound(const Command& cmd, const std::vector<Table>& system) {
     const auto& a = cmd.args;
-    if (a.size() < 4 || a.size() > 8 || a[3] || sounds.size() >= 32) return false;
+    if (a.size() < 4 || a.size() > 8 || sounds.size() >= 32) return false;
     const auto bits = uint32_t(a[0]);
     const int exec = bits & 15;
     const int kind = (bits >> 4) & 15;
@@ -1319,6 +1725,8 @@ bool World::sound(const Command& cmd, const std::vector<Table>& system) {
     Sound cue;
     cue.channel = SoundChannel(kind);
     const bool effect = cue.channel == SoundChannel::effect;
+    cue.seek_ms = value(a[3]);
+    if (cue.seek_ms < 0 || cue.seek_ms > 36000000 || (!effect && cue.seek_ms)) return false;
     const auto source = bits >> 24;
     cue.frame = title_frame();
     cue.fade = value(a[1]);
@@ -1364,7 +1772,7 @@ bool World::sound(const Command& cmd, const std::vector<Table>& system) {
     } else if (source <= 1 || (bits >> 8) == 0xffffff) {
         const int id = source == 1 ? value(a[2]) : int((bits >> 8) & 65535);
         if (id == -1 || id == 65535) {
-            if (effect && cue.fade) return false;
+            if (effect && (cue.fade || cue.seek_ms)) return false;
             update_track(false, -1);
             sounds.push_back(std::move(cue)); // an empty file stops this channel
             return true;
@@ -1384,6 +1792,7 @@ bool World::sound(const Command& cmd, const std::vector<Table>& system) {
     // A silent terrain entry can expand to an empty effect name. This
     // is not a stop-all command and must not occupy an audio channel.
     if (effect && cue.fade && (cue.pan || cue.file.empty())) return false;
+    if (cue.seek_ms && !cue.file.ends_with(".ogg") && !cue.file.ends_with(".mp3")) return false;
     if (effect && source == 2 && cue.file.empty() && !cue.volume && !cue.pitch) return true;
     if (!cue.pitch) cue.pitch = 100;
     if (!cue.volume && (source < 2 || effect)) cue.volume = 100;
@@ -1404,10 +1813,10 @@ bool World::picture(const Command& cmd) {
     if ((a[0] & 15) == 2 && !(a[0] & ~0x100ffff)) {
         const bool range = (a[0] & 0x1000000) != 0;
         if (range ? (a.size() != 6 || a[3] || a[4]) : a.size() != 3) return false;
-        const int last = range ? value(a[5]) : id;
-        if (last < id) return false;
-        pictures.erase(pictures.lower_bound(id), pictures.upper_bound(last));
-        std::erase_if(startup_pictures, [&](const auto& layer) { return id <= layer.id && layer.id <= last; });
+        int first = id, last = range ? value(a[5]) : id;
+        if (last < first) std::swap(first, last);
+        pictures.erase(pictures.lower_bound(first), pictures.upper_bound(last));
+        std::erase_if(startup_pictures, [&](const auto& layer) { return first <= layer.id && layer.id <= last; });
         return true;
     }
     if (a[0] != 0x1020 || a.size() != 11 || a[3] != 1 || a[4] != 1 || a[5] != 1 ||
@@ -1425,15 +1834,32 @@ bool World::condition(const Command& cmd) {
     if (a.empty() || (a[0] & ~31) || !(a[0] & 15)) return false;
     const int count = a[0] & 15; // bit 4 indicates an else block
     const bool text = cmd.opcode == 112;
-    if (a.size() != 1 + size_t(count) * (text ? 1 : 3)) return false;
+    size_t expected = 1 + size_t(count) * (text ? 1 : 3);
+    if (a.size() < expected) return false;
+    if (text) {
+        // Bit 24 selects a variable RHS. The trailing array is indexed by
+        // case and ends at the last variable, with gaps for literal cases.
+        for (int i = 0; i < count; ++i) {
+            const auto flags = uint32_t(a[1+i]) >> 24;
+            if (flags & ~0x31u) return false;
+            if (flags & 1) expected = 2 + count + i;
+            else if (size_t(i) >= cmd.texts.size()) return false;
+        }
+    }
+    if (a.size() != expected) return false;
     int selected = 0;
     for (int i = 0; i < count; ++i) {
         if (text) {
             const uint32_t ref = uint32_t(a[1+i]);
             const uint32_t mode = ref >> 28;
-            auto* s = string_variable(int(ref & 0xfffffff));
-            if (!s || mode > 3 || size_t(i) >= cmd.texts.size()) return false;
-            const auto rhs = expand(cmd.texts[i]);
+            auto* s = string_variable(int(ref & 0xffffff));
+            if (!s) return false;
+            std::string rhs;
+            if (ref & 0x1000000) {
+                const auto* source = string_variable(a[1+count+i]);
+                if (!source) return false;
+                rhs = *source;
+            } else rhs = expand(cmd.texts[i]);
             const bool matched = mode == 0 ? (*s == rhs)
                                : mode == 1 ? (*s != rhs)
                                : mode == 2 ? (s->find(rhs) != std::string::npos)
@@ -1500,13 +1926,13 @@ bool World::jump(const Command& cmd) {
                 return true;
             }
         }
-        if (frame.call) break;
+        if (frame.call_boundary()) break;
     }
     // Fall back to jumping into any nested block (if/else/choice/loop) inside the
     // current event or common-event root program, matching official Game.exe label jumps.
     size_t root = 0;
     for (size_t depth = frames.size(); depth; --depth) {
-        if (frames[depth - 1].call) { root = depth - 1; break; }
+        if (frames[depth - 1].call_boundary()) { root = depth - 1; break; }
     }
     const auto& program = frames[root].program;
     const int base_indent = frames[root].indent;
@@ -1604,13 +2030,28 @@ bool World::shop_menu(int result) {
     return true;
 }
 
-bool World::call_common(const Command& cmd) {
+bool World::call_event(const Command& cmd) {
     const auto& a = cmd.args;
     if (a.size() < 2 || (a[1] & ~0x101f0ff)) return false;
     uint32_t target_id = 0;
     bool has_id = false;
     if (cmd.opcode == 210) {
         const int raw = a[0] >= 1000000 ? value(a[0]) : a[0];
+        // Map calls encode a page index instead of a common argument mask.
+        if (raw >= -1 && raw < 10000 && a.size() == 2) {
+            if (a[1] < 0 || !cmd.texts.empty() || cmd.route) return false;
+            const auto id = raw == -1 ? event_id : uint32_t(raw);
+            const auto& events = place.map.events;
+            auto found = std::find_if(events.begin(),events.end(),
+                                      [id](const Event& e) { return e.id == id; });
+            if (found == events.end() || size_t(a[1]) >= found->pages.size()) return false;
+            Frame child{found->pages[a[1]].commands,0,0};
+            child.origin_map = place.name;
+            child.caller_event = event_id;
+            frames.push_back(std::move(child));
+            event_id = id;
+            return true;
+        }
         if (raw >= 500000 && raw < 600000) {
             target_id = uint32_t(raw - 500000);
             has_id = true;
@@ -1691,6 +2132,7 @@ bool World::call_common(const Command& cmd) {
 }
 
 void World::finish_frame() {
+    if (frames.back().caller_event) event_id = *frames.back().caller_event;
     auto call = std::move(frames.back().call);
     frames.pop_back();
     if (call && call->result >= 0) {
@@ -1706,6 +2148,25 @@ void World::finish_frame() {
 
 bool World::formation(const Command& cmd) {
     const auto& a = cmd.args;
+    if (a == Args{0x94} || a == Args{0xa4}) {
+        const bool enable = a[0] == 0x94;
+        if (!enable && following) {
+            // Keep stationary followers at their last cells. An explicit
+            // route already owns its position and continues independently.
+            for (size_t i = 0; i < std::min(followers.size(),trail.size()); ++i) {
+                if (followers[i].empty() || follower_motion.contains(i)) continue;
+                const auto cell = trail[i];
+                const auto ahead = i ? trail[i-1] : player;
+                auto& member = follower_motion[i];
+                member.half = {2*cell.x,2*cell.y};
+                member.route.direction = ahead.x != cell.x ? (ahead.x > cell.x ? 6 : 4)
+                                                           : (ahead.y > cell.y ? 2 : 8);
+            }
+            trail.clear();
+        }
+        following = enable;
+        return true;
+    }
     if (a == Args{0x54} || a == Args{0x64}) {
         party_hidden = a[0] == 0x54;
         // The leader can subsequently receive its own opacity via a route.
@@ -1713,6 +2174,7 @@ bool World::formation(const Command& cmd) {
         return true;
     }
     if (a == Args{4}) {
+        gather_followers();
         std::erase(followers, std::string{});
         if (hero.empty() && !followers.empty()) {
             hero = std::move(followers.front());
@@ -1721,7 +2183,24 @@ bool World::formation(const Command& cmd) {
         return true;
     }
     if (a == Args{20}) {
+        gather_followers();
         followers.clear();
+        return true;
+    }
+    if (a == Args{0x24}) {
+        gather_followers();
+        return true;
+    }
+    if (a.size() == 2 && a[0] == 0 && cmd.texts.empty()) {
+        const int slot = value(a[1]);
+        if (slot < 1 || slot > 6) return false;
+        if (slot == 1) hero.clear();
+        else {
+            const auto index = size_t(slot-2);
+            follower_motion.erase(index);
+            if (index < followers.size()) followers[index].clear();
+            while (!followers.empty() && followers.back().empty()) followers.pop_back();
+        }
         return true;
     }
     std::string file;

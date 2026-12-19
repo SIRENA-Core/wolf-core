@@ -21,6 +21,8 @@ struct Effects {
         float progress(uint64_t now) const;
     };
     Animation zoom, shake, flash, vibration, tone_change;
+    int shake_power = 1, shake_speed = 1;
+    bool shake_horizontal = false;
     Animation screen_pulse;
     std::array<int,3> pulse_color{};
     std::array<int,4> screen_flash() const;
@@ -49,6 +51,8 @@ struct World {
     Startup config{};
     std::string hero;
     std::vector<std::string> followers;
+    const auto& follower_trail() const { return trail; }
+    void gather_followers() { trail.clear(); follower_motion.clear(); }
     Point player;
     Facing facing = Facing::down;
     std::string speaker;
@@ -77,9 +81,9 @@ struct World {
     const Page* active_page(const Event& e) const;
     std::string inventory() const;
     bool can_move(Point from, Facing dir) const;
-    bool can_stand(Point p) const;
+    bool can_stand(Point p, bool include_events = true) const;
     bool step(Facing dir);
-    static constexpr uint64_t step_ms = 160;
+    int step_frames() const;
     bool player_moving() const;
     struct ActorPose {
         Point half, pixels;
@@ -90,6 +94,7 @@ struct World {
         bool airborne = false;
     };
     std::optional<ActorPose> visible_event(const Event& event) const;
+    std::optional<ActorPose> routed_follower(size_t index) const;
     ActorPose event_pose(const Event& event, const Page* page) const;
     ActorPose event_pose(const Event& event, const Page& page) const { return event_pose(event,&page); }
     bool routed(uint32_t id) const { return event_motion.contains(id); }
@@ -117,6 +122,7 @@ struct World {
     void feed_key(int key); // pulse a key for parallel 123 polling on the next frame
     bool talking() const { return !frames.empty(); }
     bool shopping() const { return shop_result >= 0; }
+    int global_number(int index) const;
     int money() const {
         if (db.state.size() <= 6 || db.state[6].numbers.empty() || db.state[6].numbers[0].empty()) return 0;
         return db.state[6].numbers[0][0];
@@ -164,6 +170,9 @@ private:
         int indent;
         std::optional<Call> call{};
         int repeats = 0; // 0 = ordinary block, -1 = unbounded loop
+        std::string origin_map{}; // event's self-variable scope across transfers
+        std::optional<uint32_t> caller_event{};
+        bool call_boundary() const { return call || caller_event; }
     };
     struct KeyWait { int destination, mask; };
     std::optional<KeyWait> key_wait;
@@ -182,6 +191,7 @@ private:
     std::map<int, std::string> system_strings;
     struct Parallel {
         size_t page = 0;
+        uint32_t current_event = 0;
         std::vector<Frame> stack;
         uint64_t wake = 0;
         std::optional<KeyWait> key_wait;
@@ -217,12 +227,20 @@ private:
         uint64_t at, end;
         int code, arg;
         Point target;
-        int slot = -1;
+        int address = -1;
     };
     struct Motion {
         std::vector<RouteAction> actions;
         size_t next = 0;
         uint64_t end = 0;
+        bool repeat = false;
+        bool autonomous = false;
+        size_t auto_pc = 0;
+        std::vector<Step> repeat_steps;
+        uint8_t repeat_flags = 0;
+        std::vector<Step> pending_steps;
+        uint8_t pending_flags = 0;
+        int frequency = 6;
         Point remainder{};
         bool through = false, fixed = false, above = false, animate = true, idle = false;
         uint64_t idle_start = 0;
@@ -232,19 +250,27 @@ private:
         size_t page = 0;
     };
     Motion motion;
+    struct FollowerMotion { Motion route; Point half; };
+    std::map<size_t,FollowerMotion> follower_motion;
+    bool following = true;
+    std::vector<Point> trail; // preceding leader cells, newest first
     static Motion initial_motion(const Event& event, const Page* page);
     std::map<uint32_t,Motion> event_motion;
     struct Transition { int kind = -1, options = 0; } transition;
     bool holding_black = false;
     bool movement_allowed = false;
     void advance_route();
-    void advance_actor(Motion& state, Event* event);
+    bool advance_autonomous(Motion& state, Event& event, const Page& page);
+    std::optional<uint8_t> path_step(const Event& event, Point from, Point goal, int width) const;
+    std::optional<ScriptIssue> route_issue;
+    void advance_actor(Motion& state, Event* event, std::optional<size_t> follower = {});
     Point route_pixels(const Motion& state, Point half, bool hero) const;
     int route_pattern(const Motion& state, int fallback) const;
     int route_height(const Motion& state) const;
     bool solid_actor(const Event& event, const Page& page) const;
     void touch_event(Point target, std::optional<Point> from);
-    bool route_passable(Point from, Point to, std::optional<Facing> dir, const Event* self) const;
+    bool route_passable(Point from, Point to, std::optional<Facing> dir, const Event* self,
+                        uint64_t at, bool* player_contact = nullptr) const;
     const Page* select_page(const Event& e, const std::array<int,10>* staged) const;
     uint64_t routes_end() const;
     struct Scroll {
@@ -269,6 +295,11 @@ private:
     int etc_value(int property) const;
     int character_value(int id, int property) const;
     bool start_route(const Command& cmd);
+    bool compile_route(const Motion& actor, const Event* event, uint8_t flags,
+                       std::span<const Step> steps, size_t first,
+                       Point target, uint64_t start_at,
+                       std::vector<RouteAction>& pending, uint64_t& out_at,
+                       size_t* blocked_at = nullptr, bool* player_contact = nullptr);
     void parallel_frame(std::vector<ScriptIssue>& issues, unsigned& budget);
     Title evaluate_title(const Event& event, const Startup& startup);
     std::map<std::pair<std::string, uint32_t>, std::array<int, 10>> locals;
@@ -319,7 +350,7 @@ private:
     bool change_tile_flags(const Command& cmd);
     bool overwrite_tiles(const Command& cmd);
     bool formation(const Command& cmd);
-    bool call_common(const Command& cmd);
+    bool call_event(const Command& cmd);
     std::string expand_variables(std::string text);
     std::string expand(std::string text);
     static bool center_text(std::string& text);

@@ -46,10 +46,17 @@ void Scene::blit(const std::string& file, int u, int v, int x, int y, int w, int
         SDL_BlendMode mode;
         check(SDL_GetTextureBlendMode(sheet, &mode));
         check(SDL_SetTextureBlendMode(sheet, SDL_BLENDMODE_ADD));
-        auto tint = [&](int channel) { return uint8_t(fx.tint[channel] * 255 / 100); };
-        check(SDL_SetTextureColorMod(sheet, tint(0), tint(1), tint(2)));
         check(SDL_SetTextureAlphaMod(sheet, uint8_t(opacity * strength)));
-        paint();
+        // Each SDL color multiplier fits in a byte. Split the additive
+        // contribution into full and partial passes without wrapping.
+        const int maximum = *std::max_element(fx.tint.begin(), fx.tint.end());
+        for (int base = 0; base < maximum; base += 100) {
+            auto tint = [&](int channel) {
+                return uint8_t(std::clamp(fx.tint[channel] - base, 0, 100) * 255 / 100);
+            };
+            check(SDL_SetTextureColorMod(sheet, tint(0), tint(1), tint(2)));
+            paint();
+        }
         check(SDL_SetTextureColorMod(sheet, 255, 255, 255));
         check(SDL_SetTextureAlphaMod(sheet, opacity));
         check(SDL_SetTextureBlendMode(sheet, mode));
