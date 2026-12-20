@@ -1015,9 +1015,8 @@ bool World::title_picture(const Command& cmd) {
             }
         } else change.position = Point{value(a[7]),value(a[8])};
         if (a[6] != unchanged) {
-            const int opacity = value(a[6]);
-            if (opacity < 0 || opacity > 255) return false;
-            change.opacity = opacity;
+            // Game.exe clamps variable-driven picture opacity to the 0..255 range.
+            change.opacity = std::clamp(value(a[6]), 0, 255);
         }
         // A zero relative displacement with every other field set to
         // "unchanged" is valid. It leaves pending fades and slides intact.

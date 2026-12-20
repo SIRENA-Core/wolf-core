@@ -791,9 +791,22 @@ bool World::variable_plus(const Command& cmd) {
         if (a.size() != 4) return false;
         result = character_value(value(a[2]), a[3]);
     } else if (info_type == 2) {
-        if (a.size() != 4 || !on_map() || position_query < 1 || position_query > 3) return false;
+        if (a.size() != 4 || place.map.width == 0 || position_query > 3) return false;
         const Point cell{value(a[2]),value(a[3])};
-        if (position_query == 1) {
+        if (position_query == 0) {
+            // Tile tag number at the cell, matching the character-info query.
+            result = 0;
+            if (cell.x >= 0 && cell.y >= 0 && uint32_t(cell.x) < place.map.width &&
+                uint32_t(cell.y) < place.map.height) {
+                for (uint32_t l = place.map.layers; l; --l) {
+                    const auto tile = place.map.tile(cell.x,cell.y,l-1);
+                    if (set.properties(tile) & 0x200) continue;
+                    const auto index = set.tile_index(tile);
+                    if (index < set.tags.size()) result = set.tags[index];
+                    break;
+                }
+            }
+        } else if (position_query == 1) {
             const auto* event = event_at(cell);
             result = event ? int(event->id) : -1;
         } else {
