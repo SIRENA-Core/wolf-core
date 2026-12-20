@@ -532,10 +532,14 @@ Startup read_startup(const fs::path& data, const std::vector<Table>& system) {
     }
     auto config = r.take(r.word());
     std::string hero;
+    std::array<std::string,4> fonts;
     const auto strings = r.records(r.word());
     for (uint32_t i = 0; i < strings; ++i) {
         if (i == 7) hero = r.text();
-        else r.take(r.word());
+        else if (i >= 3 && i <= 6) {
+            try { fonts[i-3] = r.text(); }
+            catch (const std::exception&) { fonts[i-3].clear(); }
+        } else r.take(r.word());
     }
     r.take(8);
     auto count = r.records(r.word());
@@ -556,6 +560,7 @@ Startup read_startup(const fs::path& data, const std::vector<Table>& system) {
         r.fail("Unsupported game sprite geometry");
     Startup startup{system[0].strings[pos[0]][0], pos[1], pos[2], width, height, version, pos[0],
                     config[0], config[1], config[7], std::move(hero)};
+    startup.fonts = std::move(fonts);
     if (count >= 15) {
         for (size_t i = 0; i < startup.hero_speeds.size(); ++i) {
             const auto offset = 2 + 4*i;

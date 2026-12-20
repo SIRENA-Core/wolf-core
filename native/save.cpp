@@ -233,7 +233,10 @@ bool World::game_save(const Command& cmd) try {
         if (!on_map() || place.map_id < 0) return false;
         SaveSlot slot;
         slot.numbers = globals;
+        sync_runtime_system();
         for (const auto& [id,number] : sys) slot.numbers[9000000+id] = number;
+        for (int id : {28,29,30,77,78,79,80,81,82})
+            slot.numbers[9000000+id] = runtime_system_value(id);
         for (const auto& [id,text] : strings) slot.texts[3000000+id] = text;
         Writer out;
         out.word(config.version);
@@ -367,7 +370,10 @@ bool World::game_save(const Command& cmd) try {
         for (const auto& event : events) matches += restored.erased_events.contains(event.id);
         if (matches != count || !r.bytes.empty()) return false;
     }
+    int loaded_playtime = -1, loaded_millis = 0;
     for (const auto& [address,v] : slot.numbers) {
+        if (address == 9000029) { loaded_playtime = v; continue; }
+        if (address == 9000030) { loaded_millis = v; continue; }
         if (address>=9000000) restored.sys[address-9000000] = v;
         else restored.globals[address] = v;
     }
@@ -377,6 +383,11 @@ bool World::game_save(const Command& cmd) try {
     restored.games_loaded = games_loaded+1;
     restored.clock = restored.effects.now = clock;
     restored.choice_frame = choice_frame;
+    if (loaded_playtime >= 0) {
+        const int64_t saved_frames = int64_t(std::max(loaded_playtime, 0)) * 60 +
+            int64_t(std::clamp(loaded_millis, 0, 999)) * 60 / 1000;
+        restored.playtime_offset_frames = saved_frames - restored.playtime_frames();
+    }
     restored.epoch_frame = epoch_frame;
     restored.host_epoch = host_epoch;
     restored.automatic_pages.clear();

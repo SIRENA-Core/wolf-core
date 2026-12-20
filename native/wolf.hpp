@@ -195,9 +195,12 @@ struct WindowAxis {
 struct TextRun {
     std::string text;
     int icon = -1;
+    int font = 0;
 };
-std::vector<TextRun> inline_text(const std::string& text);
+std::vector<TextRun> inline_text(const std::string& text, int initial_font = 0, int* final_font = nullptr);
 fs::path icon_asset(const fs::path& data, int index);
+std::array<fs::path,4> resolve_font_faces(const std::vector<fs::path>& roots,
+                                          const std::array<std::string,4>& names);
 
 struct TitlePicture {
     int id = 0;
@@ -266,6 +269,7 @@ struct Startup {
     int version = 0, map_id = -1;
     int tile_size = 16, directions = 8, patterns = 3;
     std::string hero;
+    std::array<std::string,4> fonts; // main font followed by subfonts 1-3
     std::array<int,7> hero_speeds{}; // quarter pixels per logical frame
     int step_width = 2; // half-tile units
     // Standard display modes. Pro projects can override this multiplier.

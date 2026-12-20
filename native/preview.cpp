@@ -46,17 +46,27 @@ auto font(float size) {
     return own<TTF_CloseFont>(TTF_OpenFont(file, size));
 }
 
-auto render_caption(TTF_Font* face, const TitlePicture& picture, const fs::path& data,
+auto font_file(const fs::path& file, float size) {
+    return own<TTF_CloseFont>(TTF_OpenFont(utf8(file).c_str(), size));
+}
+
+auto render_caption(TTF_Font* fallback, const std::array<TTF_Font*,4>& fonts,
+                    const TitlePicture& picture, const fs::path& data,
                     std::map<int, std::shared_ptr<SDL_Surface>>& icons) {
     int width = std::max(1,picture.caption_width);
     const int height = std::max(1,picture.caption_height);
+    auto face_for = [&](int font) {
+        auto* face = fonts[size_t(std::clamp(font,0,3))];
+        return face ? face : fallback;
+    };
     std::vector<int> widths, advances;
     for (const auto& row : picture.rows_text) {
-        check(TTF_SetFontSize(face,float(row.size)));
         int total = 0;
         for (const auto& run : row.runs) {
+            auto* face = face_for(run.font);
             int w = row.size, h = 0;
             if (run.icon < 0) {
+                check(TTF_SetFontSize(face,float(row.size)));
                 check(TTF_GetStringSize(face,run.text.data(),run.text.size(),&w,&h));
                 if (w > 16384 || int64_t(w)*h > 4*1024*1024)
                     throw std::runtime_error("Caption line exceeds texture limit");
@@ -78,7 +88,6 @@ auto render_caption(TTF_Font* face, const TitlePicture& picture, const fs::path&
     size_t part = 0;
     for (size_t i = 0; i < widths.size(); ++i) {
         const auto& row = picture.rows_text[i];
-        check(TTF_SetFontSize(face,float(row.size)));
         const auto render = row.smooth ? TTF_RenderText_Blended : TTF_RenderText_Solid;
         const SDL_Color color{Uint8(row.color>>16),Uint8(row.color>>8),Uint8(row.color),255};
         int x = row.x + (width-widths[i])*row.align/2;
@@ -100,6 +109,8 @@ auto render_caption(TTF_Font* face, const TitlePicture& picture, const fs::path&
                 if (it->second)
                     check(SDL_BlitSurfaceScaled(it->second.get(),nullptr,surface.get(),&dest,SDL_SCALEMODE_NEAREST));
             } else {
+                auto* face = face_for(run.font);
+                check(TTF_SetFontSize(face,float(row.size)));
                 auto glyph = own<SDL_DestroySurface>(render(face,run.text.data(),run.text.size(),color));
                 dest.y += (row.size-glyph->h)/2;
                 dest.h = glyph->h;
@@ -166,6 +177,7 @@ class Preview {
     bool quest_preview = false, static_test = false;
     decltype(font(16)) caption = font(24);
     decltype(font(16)) picture_font = font(16);
+    std::vector<decltype(font(16))> caption_fonts;
     uint64_t now = 0, title_start = 0;
     size_t title_sound = 0;
     size_t selected = title.selection, position = 0;
@@ -333,7 +345,10 @@ class Preview {
                 texture = layers.at(key).get();
             } else {
                 if (p.rows_text.empty()) continue;
-                auto glyphs = render_caption(picture_font.get(),p,data,icons);
+                std::array<TTF_Font*,4> faces{};
+                for (size_t i = 0; i < faces.size() && i < caption_fonts.size(); ++i)
+                    faces[i] = caption_fonts[i].get();
+                auto glyphs = render_caption(picture_font.get(),faces,p,data,icons);
                 label = own<SDL_DestroyTexture>(SDL_CreateTextureFromSurface(renderer, glyphs.get()));
                 texture = label.get();
             }
@@ -463,11 +478,24 @@ public:
     bool quit_requested() const {
         return (opening && opening->quit_requested) || (scene && scene->world.quit_requested);
     }
-    Preview(SDL_Renderer* r, fs::path root, const fs::path& saves)
+    Preview(SDL_Renderer* r, const fs::path& game, fs::path root, const fs::path& saves)
         : renderer(r), data(std::move(root)), title(read_title(data,saves)),
           image(load_title(renderer, title.image)) {
         if (title.choices.size() > 6) throw std::runtime_error("Too many choices for preview");
         TTF_SetFontWrapAlignment(caption.get(), TTF_HORIZONTAL_ALIGN_CENTER);
+        const auto faces = resolve_font_faces({game, data}, title.startup.fonts);
+        for (const auto& face : faces) {
+            if (!face.empty()) {
+                try {
+                    caption_fonts.push_back(font_file(face, 16));
+                    continue;
+                } catch (const std::exception& error) {
+                    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Font %s: %s",
+                                utf8(face).c_str(), error.what());
+                }
+            }
+            caption_fonts.push_back(font(16));
+        }
     }
 
     void draw() {
@@ -1271,7 +1299,7 @@ void run(const fs::path& game, bool test, bool quest, bool startup, int choice, 
         const std::string_view root(base.get());
         saves = game_save_dir(fs::path(std::u8string(root.begin(),root.end())) / "saves",game);
     }
-    Preview preview(renderer.get(), assets.path(), saves);
+    Preview preview(renderer.get(), game, assets.path(), saves);
     if (quest) preview.enable_quest_preview();
     if (choice >= 0) return preview.test_choice(size_t(choice), choice_mode);
     if (startup) return preview.test_startup();

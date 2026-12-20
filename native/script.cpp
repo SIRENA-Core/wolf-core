@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <ctime>
 #include <fstream>
 #include <limits>
 #include <stdexcept>
@@ -169,7 +170,10 @@ int* World::variable(int address) {
         const auto field = size_t(address % 100);
         return table < tables.size() ? tables[table].numeric_cell(row,field) : nullptr;
     }
-    if (address >= 9000000 && address < 9001000) return &sys[address - 9000000];
+    if (address >= 9000000 && address < 9001000) {
+        if (address == 9000029 || address == 9000030) sync_runtime_system();
+        return &sys[address - 9000000];
+    }
     if (address >= 1100000 && address < 1100010) {
         for (auto it = frames.rbegin(); it != frames.rend(); ++it)
             if (!it->origin_map.empty())
@@ -218,8 +222,67 @@ std::string* World::string_variable(int address) {
     return nullptr;
 }
 
+int64_t World::playtime_frames() const {
+    int64_t frames = int64_t(clock / 1000);
+    if (continuous()) frames -= std::max(choice_frame, 0);
+    return std::max<int64_t>(0, playtime_offset_frames + frames);
+}
+
+int World::playtime_seconds() const {
+    return int(std::min<int64_t>(playtime_frames() / 60, std::numeric_limits<int>::max()));
+}
+
+int World::playtime_millis() const {
+    return int((playtime_frames() % 60) * 1000 / 60);
+}
+
+void World::sync_runtime_system() {
+    const int computed = playtime_seconds();
+    auto [it, inserted] = sys.try_emplace(29, computed);
+    if (inserted) {
+        it->second = computed;
+    } else if (runtime_sys29_seen && it->second != runtime_sys29_last) {
+        playtime_offset_frames += int64_t(it->second) * 60 - playtime_frames();
+        it->second = playtime_seconds();
+    } else {
+        it->second = computed;
+    }
+    runtime_sys29_last = it->second;
+    runtime_sys29_seen = true;
+    sys[30] = playtime_millis();
+}
+
+int World::runtime_system_value(int id) {
+    if (id == 28) return int(playtime_frames() % 10000000);
+    if (id == 29) { sync_runtime_system(); return sys[29]; }
+    if (id == 30) { sync_runtime_system(); return sys[30]; }
+    if (id >= 77 && id <= 82) {
+        const std::time_t now = std::time(nullptr);
+        std::tm tm{};
+#ifdef _WIN32
+        localtime_s(&tm, &now);
+#else
+        localtime_r(&now, &tm);
+#endif
+        switch (id) {
+        case 77: return tm.tm_year + 1900;
+        case 78: return tm.tm_mon + 1;
+        case 79: return tm.tm_mday;
+        case 80: return tm.tm_hour;
+        case 81: return tm.tm_min;
+        default: return tm.tm_sec;
+        }
+    }
+    throw std::invalid_argument("Not a runtime system variable");
+}
+
 int World::value(int raw) {
     if (raw < 1000000) return raw;
+    if (raw >= 9000000 && raw < 9001000) {
+        const int id = raw - 9000000;
+        if (id == 28 || id == 29 || id == 30 || (id >= 77 && id <= 82))
+            return runtime_system_value(id);
+    }
     if (raw == 9000012) return !message.empty();
     if (raw == 9000013) return (in_parallel ? foreground_busy : talking()) ? 1 : 0;
     if (raw == 9000035) return player_moving();
@@ -249,6 +312,7 @@ int World::value(int raw) {
 }
 
 bool World::execute(const Command& cmd) {
+    sync_runtime_system();
     try {
         switch (cmd.opcode) {
         case 99: case 103: case 106: case 107: return true; // editor checkpoint, comment, or debug text
@@ -2481,11 +2545,28 @@ bool World::csv_io(const Command& cmd) {
 bool World::center_text(std::string& text) {
     std::erase(text, '\r');
     if (text.ends_with('\n')) text.pop_back();
-    if (!text.starts_with("<C>")) return false;
-    text.erase(0,3);
-    for (size_t at = 0; (at = text.find("\n<C>",at)) != std::string::npos;)
-        text.erase(++at,3);
-    return true;
+    bool centered = false;
+    size_t line = 0;
+    while (line <= text.size()) {
+        size_t scan = line;
+        for (;;) {
+            if (text.compare(scan, 3, "<C>") == 0) {
+                text.erase(scan, 3);
+                centered = true;
+                break;
+            }
+            if (text.compare(scan, 6, "\\font[") == 0 && scan + 8 <= text.size() &&
+                text[scan + 6] >= '0' && text[scan + 6] <= '3' && text[scan + 7] == ']') {
+                scan += 8;
+                continue;
+            }
+            break;
+        }
+        const auto nl = text.find('\n', line);
+        if (nl == std::string::npos) break;
+        line = nl + 1;
+    }
+    return centered;
 }
 
 void World::show_message(std::string text) {

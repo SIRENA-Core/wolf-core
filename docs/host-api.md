@@ -34,7 +34,11 @@ Read `title.window_art` on startup and again after returning to the title. Syste
 
 For event choices use `world.choice_origin()` (top center), `choice_size()` and `choice_window()`. Position, size and window flag are captured when command 102 opens (or when the internal shop menu opens); a zero size leaves the font to the host. For text use `message_origin` (top left) and `message_size`. A coordinate of -1 selects the default for that axis. Preserve other negative coordinates, including fully hidden menus. Re-read `pause_offset()` for a visible message as parallel events may update it. See [WOLF system variables](https://silversecond.com/WolfRPGEditor/Help/06systemvalue.html) for Sys1–8 and Sys14.
 
-Text pictures expose ordered `CaptionRow::runs`. For dialogue and choices, call `inline_text` on the expanded display string. A nonnegative `TextRun::icon` selects a resource through `icon_asset`. Measure the complete row before aligning its glyphs and icons. See the [text control reference](https://silversecond.com/WolfRPGEditor/Help/06specialword.html).
+Text pictures expose ordered `CaptionRow::runs`. For dialogue and choices, call `inline_text` on the expanded display string. A nonnegative `TextRun::icon` selects a resource through `icon_asset`; `TextRun::font` selects the run's font slot because `\font[n]` survives `plain_text` for host layout. Measure the complete row before aligning its glyphs and icons. See the [text control reference](https://silversecond.com/WolfRPGEditor/Help/06specialword.html).
+
+`title.startup.fonts` contains the four Game.dat font names (main font followed by subfonts 1–3). WOLF loads bundled `ttf`/`ttc` files from the game root or `Data/` and matches them by their name table. `resolve_font_faces(roots, names)` returns the matched paths; hosts should load those files as the base typeface and per-run `\font[n]` typeface, falling back to the system typeface or the host default when a slot is empty or unknown. Android reports the loaded state in debug logs and shares one font table between dialogue, choices and text pictures.
+
+Runtime system variables update from the logical clock: `Sys28` is elapsed frames modulo 10,000,000, `Sys29` is playtime seconds, `Sys30` is the millisecond remainder, and `Sys77`–`Sys82` return local year, month, day, hour, minute and second. Values start when the title branch begins, continue from the saved `Sys29`/`Sys30` after loading a save, and saved slots capture the current values. Assigning `Sys29` rebases the ongoing playtime counter.
 
 ## Native Save Envelope API
 

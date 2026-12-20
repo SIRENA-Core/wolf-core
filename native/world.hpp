@@ -325,6 +325,11 @@ private:
     int* variable(int address);
     std::string* string_variable(int address);
     int value(int raw);
+    int64_t playtime_frames() const;
+    int playtime_seconds() const;
+    int playtime_millis() const;
+    void sync_runtime_system();
+    int runtime_system_value(int id);
     bool execute(const Command& cmd);
     bool condition(const Command& cmd);
     void resolve_title_branch(Choice& choice, int index) const;
@@ -333,6 +338,9 @@ private:
     std::vector<TitlePicture> startup_pictures;
     int choice_frame = -1, epoch_frame = 0;
     uint64_t host_epoch = 0;
+    int64_t playtime_offset_frames = 0;
+    int runtime_sys29_last = 0;
+    bool runtime_sys29_seen = false;
     bool check_automatic = false;
     std::map<uint32_t,size_t> automatic_pages;
     bool start_automatic_event();

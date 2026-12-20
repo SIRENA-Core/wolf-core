@@ -431,19 +431,22 @@ Destination transfer(const fs::path& data, const Args& args) {
 
 // Interpret icons only at display time. String variables may carry controls
 // through several assignments before they reach a caption or a message.
-std::vector<TextRun> inline_text(const std::string& text) {
-    static const std::regex icon(R"(\\[iI]\[([0-9]{1,6})\])");
+std::vector<TextRun> inline_text(const std::string& text, int initial_font, int* final_font) {
+    static const std::regex control(R"(\\(?:[iI]\[([0-9]{1,6})\]|font\[([0-3])\]))");
     constexpr size_t max_runs = 4096;
     std::vector<TextRun> runs;
+    int font = std::clamp(initial_font, 0, 3);
     size_t start = 0;
-    for (std::sregex_iterator it(text.begin(),text.end(),icon), end; it != end; ++it) {
+    for (std::sregex_iterator it(text.begin(),text.end(),control), end; it != end; ++it) {
         if (runs.size() + 2 >= max_runs) break;
         const size_t at = it->position();
-        if (at > start) runs.push_back({text.substr(start,at-start)});
-        runs.push_back({{},std::stoi((*it)[1])});
+        if (at > start) runs.push_back({text.substr(start,at-start),-1,font});
+        if ((*it)[1].matched) runs.push_back({{},std::stoi((*it)[1]),font});
+        else font = std::clamp(std::stoi((*it)[2]), 0, 3);
         start = at + it->length();
     }
-    if (start < text.size()) runs.push_back({text.substr(start)});
+    if (start < text.size()) runs.push_back({text.substr(start),-1,font});
+    if (final_font) *final_font = font;
     return runs;
 }
 
@@ -467,7 +470,7 @@ fs::path icon_asset(const fs::path& data, int index) {
 
 std::string plain_text(const std::string& text) {
     static const std::regex ruby(R"(\\r\[([^,\]]+),[^\]]*\])");
-    static const std::regex style(R"(\\(?:[cf]|ax|ay|mx|my|space|font)\[(?:\\self\[\d+\]|\\cself\[\d+\]|-?\d+|[^\]]*)\])");
+    static const std::regex style(R"(\\(?:[cf]|ax|ay|mx|my|space)\[(?:\\self\[\d+\]|\\cself\[\d+\]|-?\d+|[^\]]*)\])");
     static const std::regex align(R"(<[LR]>)");
     static const std::regex self(R"(\\self\[\d+\])");
     auto result = std::regex_replace(std::regex_replace(text, ruby, "$1"), style, "");
@@ -831,7 +834,7 @@ bool layout_caption(TitlePicture& layer, std::string source, const Startup& conf
         R"(<([LCR])>|\\(A[+-]|[EN])|\\(f|c|m|space|-|ax|ay|mx|my)\[(-?\d{1,6})\])");
     TitlePicture::CaptionRow row;
     row.size = std::clamp(config.height ? config.height/24 : 10,1,256);
-    int next_y = 0, gap = -1, color = 0xffffff;
+    int next_y = 0, gap = -1, color = 0xffffff, current_font = 0;
     for (size_t begin = 0; begin <= source.size();) {
         if (layer.rows_text.size() >= 256) return false;
         const size_t end = source.find('\n',begin);
@@ -878,7 +881,7 @@ bool layout_caption(TitlePicture& layer, std::string source, const Startup& conf
             }
         }
         row.text.append(line,pos);
-        row.runs = inline_text(plain_text(row.text));
+        row.runs = inline_text(plain_text(row.text), current_font, &current_font);
         row.text.clear();
         for (const auto& run : row.runs) row.text += run.text;
         const int height = std::max(row.size,line_size);

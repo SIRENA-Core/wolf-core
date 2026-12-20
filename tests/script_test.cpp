@@ -233,6 +233,67 @@ void test(const fs::path& root) {
             runs[2].icon == 12 && runs[3].text == " x3");
     require(inline_text(R"(\i[-1]\i[1234567]\i[?])").at(0).text == R"(\i[-1]\i[1234567]\i[?])");
     require(inline_text(R"(\i[0]\i[999])").size() == 2);
+    {
+        const auto dir = fs::temp_directory_path() / "wolf-font-test";
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        fs::create_directories(dir, ec);
+        std::vector<uint8_t> font(28, 0);
+        auto put16 = [&](size_t at, uint16_t value) {
+            font[at] = uint8_t(value >> 8);
+            font[at + 1] = uint8_t(value);
+        };
+        auto put32 = [&](size_t at, uint32_t value) {
+            font[at] = uint8_t(value >> 24); font[at + 1] = uint8_t(value >> 16);
+            font[at + 2] = uint8_t(value >> 8); font[at + 3] = uint8_t(value);
+        };
+        put32(0, 0x00010000u);
+        put16(4, 1);
+        font[12] = 'n'; font[13] = 'a'; font[14] = 'm'; font[15] = 'e';
+        put32(20, 28);
+        const std::array<uint8_t, 4> family{0x6d, 0x4b, 0x8b, 0xd5}; // UTF-16BE "测试"
+        const uint32_t table_length = 18 + uint32_t(family.size());
+        put32(24, table_length);
+        font.resize(28 + table_length, 0);
+        put16(28, 0); put16(30, 1); put16(32, 18);
+        put16(34, 3); put16(36, 1); put16(38, 0x0804); put16(40, 1);
+        put16(42, uint16_t(family.size())); put16(44, 0);
+        std::copy(family.begin(), family.end(), font.begin() + 46);
+        { std::ofstream out(dir / "font.ttf", std::ios::binary);
+          out.write(reinterpret_cast<const char*>(font.data()), std::streamsize(font.size())); }
+        const auto faces = resolve_font_faces({dir}, {"测试", "missing", "", ""});
+        require(faces[0] == dir / "font.ttf" && faces[1].empty());
+        fs::remove_all(dir, ec);
+    }
+    {
+        const auto styled_runs = inline_text(R"(\font[2]ab\i[7]c)");
+        require(styled_runs.size() == 3 && styled_runs[0].text == "ab" && styled_runs[0].font == 2 &&
+                styled_runs[1].icon == 7 && styled_runs[1].font == 2 &&
+                styled_runs[2].text == "c" && styled_runs[2].font == 2);
+        require(plain_text(R"(\font[2]ab)") == R"(\font[2]ab)");
+        Event timed{52,"time",0,0,{Page{}}};
+        auto& timed_page = timed.pages.front();
+        timed_page.trigger = 1;
+        timed_page.commands = {
+            {102,0,{1},{"go"}},{401,0,{2}},
+            {180,1,{120}},
+            {121,1,{2000000,9000029,0,0}},{121,1,{2000001,9000030,0,0}},
+            {180,1,{60}},{121,1,{2000002,9000029,0,0}},
+            {121,1,{9000029,40,0,0}},{180,1,{60}},
+            {121,1,{2000003,9000029,0,0}},
+            {121,1,{2000004,9000077,0,0}},{121,1,{2000005,9000078,0,0}},
+            {121,1,{2000006,9000079,0,0}},{101,1,{},{"done"}},{499,0}};
+        auto clock_title = World::title_event(timed,system);
+        auto clock_world = World::choose_title(clock_title,0);
+        clock_world.advance_title(120);
+        require(clock_world.global_number(0) == 2 && clock_world.global_number(1) == 0);
+        clock_world.advance_title(180);
+        require(clock_world.global_number(2) == 3);
+        clock_world.advance_title(240);
+        require(clock_world.global_number(3) == 41);
+        require(clock_world.global_number(4) >= 2024 && clock_world.global_number(5) >= 1 &&
+                clock_world.global_number(5) <= 12 && clock_world.global_number(6) >= 1);
+    }
     auto credit_title = World::title_event(show,system,{{50,"scroll",0,0,-1,{
         {150,0,{0x1020,22,0,1,1,1,255,0,0,100,0},
             {R"(<C>\space[0]\m[18]\c[1]name\c[0]
