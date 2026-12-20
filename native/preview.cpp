@@ -545,8 +545,15 @@ public:
             tick(start + (frame*1000 + 59)/60);
             const World* vm = scene ? &scene->world : opening ? &*opening : nullptr;
             if (!vm || vm->quit_requested) throw std::runtime_error("Branch exited before play");
-            if (vm->unsupported)
+            if (vm->unsupported) {
+                if (auto issue = vm->issue()) {
+                    std::cerr << "Map " << vm->place.map_id << " owner " << issue->common_id
+                              << " pc " << issue->pc << " args";
+                    for (int arg : issue->args) std::cerr << " " << arg;
+                    std::cerr << "\n";
+                }
                 throw std::runtime_error("Script paused at " + std::to_string(vm->unsupported));
+            }
             if (frame % 15 == 0) draw();
             if (scene && !vm->talking()) {
                 if (!inputs.empty()) {

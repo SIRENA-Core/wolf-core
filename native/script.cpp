@@ -271,25 +271,25 @@ bool World::execute(const Command& cmd) {
         case 150: return title_scene || continuous() ? title_picture(cmd) : picture(cmd);
         case 151: return effect(cmd);
         case 160:
-            // An instant transition uses no mask and completes immediately,
-            // even when the editor retained a duration and wait flag.
-            if (cmd.args.size() != 2 || cmd.args[0] != -1 || (cmd.args[1] & ~0x1ffff))
+            // Record transition configuration (instant -1 or fade/mask >= 0).
+            if (cmd.args.size() != 2 || cmd.args[0] < -1 || (cmd.args[1] & ~0x1ffff))
                 return false;
             transition = {cmd.args[0],cmd.args[1]};
             return true;
         case 161: {
-            // Only a fully darkened title can be captured without saving a
-            // framebuffer. Other scenes still need a real transition surface.
+            // Preserve the darkened-title hold behavior; on maps or non-black
+            // scenes, treat transition prepare/execute as an immediate cut until
+            // mask-wipe framebuffer capture is implemented.
             const auto flash = effects.screen_flash();
-            if (!title_scene || !cmd.args.empty() || transition.kind != -1 ||
-                effects.screen_tone() != std::array<int,3>{} ||
-                (flash[3] && (flash[0] || flash[1] || flash[2])))
-                return false;
-            holding_black = true;
+            if (!cmd.args.empty()) return false;
+            if (title_scene && transition.kind == -1 &&
+                effects.screen_tone() == std::array<int,3>{} &&
+                !(flash[3] && (flash[0] || flash[1] || flash[2])))
+                holding_black = true;
             return true;
         }
         case 162:
-            if (!cmd.args.empty() || !holding_black || transition.kind != -1) return false;
+            if (!cmd.args.empty()) return false;
             holding_black = false;
             return true;
         case 170: case 179: return loop(cmd);
@@ -1614,6 +1614,49 @@ bool World::calculate(const Command& cmd) {
         if (in_parallel) check_automatic = true;
         return true;
     }
+    if (flags & 2) {
+        // Real-intermediate calculation mode (bit 1): evaluate RHS and assign
+        // in double precision, then truncate to integer (and clamp if flags & 1).
+        const int op_bits = operation & ~2;
+        const int rhs_op = op_bits >> 12;
+        if ((op_bits & ~0x7700) || rhs_op > 6) return false;
+        double rhs_val = double(operand);
+        if (rhs_op == 6) {
+            rhs_val = double(random_inclusive(operand, rhs));
+        } else {
+            switch (rhs_op) {
+            case 0: rhs_val = double(operand) + double(rhs); break;
+            case 1: rhs_val = double(operand) - double(rhs); break;
+            case 2: rhs_val = double(operand) * double(rhs); break;
+            case 3: if (!rhs) return false; rhs_val = double(operand) / double(rhs); break;
+            case 4: if (!rhs) return false; rhs_val = std::fmod(double(operand), double(rhs)); break;
+            case 5: rhs_val = double(int32_t(uint32_t(operand) & uint32_t(rhs))); break;
+            default: return false;
+            }
+        }
+        double out = double(*dest);
+        switch ((op_bits >> 8) & 7) {
+        case 0: out = rhs_val; break;
+        case 1: out += rhs_val; break;
+        case 2: out -= rhs_val; break;
+        case 3: out *= rhs_val; break;
+        case 4: if (rhs_val == 0.0) return false; out /= rhs_val; break;
+        case 5: if (rhs_val == 0.0) return false; out = std::fmod(out, rhs_val); break;
+        case 6: out = std::max(out, rhs_val); break;
+        case 7: out = std::min(out, rhs_val); break;
+        default: return false;
+        }
+        if (!std::isfinite(out)) return false;
+        if (flags & 1) {
+            out = std::clamp(out, -999999.0, 999999.0);
+        } else if (out < double(std::numeric_limits<int>::min()) ||
+                   out > double(std::numeric_limits<int>::max())) {
+            return false;
+        }
+        *dest = int(out);
+        if (in_parallel) check_automatic = true;
+        return true;
+    }
     if (flags & 1) {
         int64_t rhs_val = operand;
         const int rhs_op = operation >> 12;
@@ -2220,11 +2263,18 @@ bool World::formation(const Command& cmd) {
         file = *source;
     } else return false;
     const int slot = value(a[1]);
-    if (file.empty() || slot < 1 || slot > 6) return false;
+    if (slot < 1 || slot > 6) return false;
     if (slot == 1) hero = file;
     else {
-        followers.resize(std::max(followers.size(), size_t(slot-1)));
-        followers[slot-2] = file;
+        if (file.empty()) {
+            const auto index = size_t(slot - 2);
+            follower_motion.erase(index);
+            if (index < followers.size()) followers[index].clear();
+            while (!followers.empty() && followers.back().empty()) followers.pop_back();
+        } else {
+            followers.resize(std::max(followers.size(), size_t(slot-1)));
+            followers[slot-2] = file;
+        }
     }
     return true;
 }

@@ -247,21 +247,24 @@ static std::vector<uint8_t> decompress_lz4_tail(std::span<const uint8_t> bytes, 
     return data;
 }
 
+static void decrypt_legacy_dat(std::vector<uint8_t>& bytes, std::array<size_t, 3> seeds) {
+    constexpr size_t stride[] = {1, 2, 5};
+    for (size_t stream = 0; stream < 3; ++stream) {
+        uint32_t state = bytes[seeds[stream]];
+        for (size_t i = 10; i < bytes.size(); i += stride[stream]) {
+            state = 214013u * state + 2531011u;
+            bytes[i] ^= uint8_t((state >> 28) & 7);
+        }
+    }
+}
+
 TileSet read_tileset(const fs::path& data, uint32_t index) {
     auto bytes = raw_database(asset(data, "BasicData/TileSetData.dat", ".dat"));
     if (bytes.size() < 16) throw std::runtime_error("Truncated tileset header");
     // Plain and encoded database wrappers both precede the version byte.
     // The encoded payload uses three interleaved legacy PRNG sequences.
     if (bytes.front()) {
-        constexpr size_t seeds[] = {0,3,9};
-        constexpr size_t stride[] = {1,2,5};
-        for (size_t stream = 0; stream < 3; ++stream) {
-            uint32_t state = bytes[seeds[stream]];
-            for (size_t i = 10; i < bytes.size(); i += stride[stream]) {
-                state = 214013u * state + 2531011u;
-                bytes[i] ^= uint8_t((state >> 28) & 7);
-            }
-        }
+        decrypt_legacy_dat(bytes, {0, 3, 9});
     } else {
         for (size_t i = 0; i < 10; ++i) {
             if (i == 6 && !bytes[i]) continue;
@@ -328,14 +331,19 @@ std::vector<Table> project_tables(const fs::path& path) {
 std::vector<Table> read_tables(const fs::path& path, std::optional<std::vector<Table>> project) {
     auto raw_bytes = raw_database(path);
     if (raw_bytes.size() < 11) throw std::runtime_error("Missing database header");
+    const bool encoded = raw_bytes.front() != 0;
+    if (encoded) decrypt_legacy_dat(raw_bytes, {0, 3, 9});
     const auto version = raw_bytes[10];
-    const bool compressed = version == 0xc4;
+    const bool compressed = !encoded && version == 0xc4;
     if (compressed && !std::equal(std::begin(db_prefix), std::end(db_prefix), raw_bytes.begin()))
         throw std::runtime_error("Invalid or unsupported header: " + utf8(path.filename()));
     const auto bytes = compressed ? decompress_lz4_tail(raw_bytes, 11) : std::move(raw_bytes);
     Reader r(bytes);
     if (!compressed) {
-        if (version == 0xc1 && bytes[6] == 0) {
+        if (encoded) {
+            r.take(10);
+            if (r.byte() != 0xc1) r.fail("Unsupported encoded database version");
+        } else if (version == 0xc1 && bytes[6] == 0) {
             constexpr uint8_t legacy[] = {0,'W',0,0,'O','L',0,'F','M',0,0xc1};
             for (auto byte : legacy) r.expect(byte);
         } else database_header(r, 0xc2);
@@ -387,7 +395,10 @@ std::vector<Common> common_events(const fs::path& data) {
     auto raw_bytes = raw_database(path);
     if (raw_bytes.size() < sizeof(legacy_prefix))
         throw std::runtime_error("Truncated common event header");
-    const bool legacy = std::equal(raw_bytes.begin(), raw_bytes.begin() + sizeof(legacy_prefix),
+    const bool encoded = raw_bytes.front() != 0;
+    if (encoded) decrypt_legacy_dat(raw_bytes, {0, 8, 6});
+    const bool legacy = (encoded && raw_bytes[10] == 0x8f) ||
+                        std::equal(raw_bytes.begin(), raw_bytes.begin() + sizeof(legacy_prefix),
                                    std::begin(legacy_prefix));
     const bool ver_93 = std::equal(raw_bytes.begin(), raw_bytes.begin() + sizeof(prefix_93),
                                    std::begin(prefix_93));
@@ -507,11 +518,18 @@ Startup read_startup(const fs::path& data, const std::vector<Table>& system) {
     if (pos[0] < 0 || size_t(pos[0]) >= system[0].strings.size() ||
         system[0].strings[pos[0]].empty() || pos[1] < 0 || pos[2] < 0)
         throw std::runtime_error("Invalid initial map or position");
-    const auto bytes = raw_database(asset(data, "BasicData/Game.dat", ".dat"));
+    auto bytes = raw_database(asset(data, "BasicData/Game.dat", ".dat"));
+    if (bytes.size() < 10) throw std::runtime_error("Truncated game header");
+    const bool encoded = bytes.front() != 0;
+    if (encoded) decrypt_legacy_dat(bytes, {0, 3, 9});
     Reader r(bytes);
-    for (auto b : {0,87,0,0,79,76,0,70,77}) r.expect(uint8_t(b));
-    const auto encoding = r.byte();
-    if (encoding != 0 && encoding != 0x55) r.fail("Unsupported game header");
+    if (encoded) {
+        r.take(10);
+    } else {
+        for (auto b : {0,87,0,0,79,76,0,70,77}) r.expect(uint8_t(b));
+        const auto encoding = r.byte();
+        if (encoding != 0 && encoding != 0x55) r.fail("Unsupported game header");
+    }
     auto config = r.take(r.word());
     std::string hero;
     const auto strings = r.records(r.word());

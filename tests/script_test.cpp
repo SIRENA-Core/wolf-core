@@ -1595,7 +1595,9 @@ role)"}}
 
     run({{160,0,{-1,0x1000a}}, {101,0,{},{"instant"}}});
     require(!w.waiting() && w.message == "instant");
-    run({{160,0,{0,0x1000a}}});
+    run({{160,0,{0,0x1000a}}, {101,0,{},{"fade"}}});
+    require(!w.unsupported && w.message == "fade");
+    run({{160,0,{-2,0x1000a}}});
     require(w.unsupported == 160);
 
     run({{121,0,{count+3,99,0,0}}, {121,0,{count,11,2,0x10000,2}},
@@ -2173,6 +2175,20 @@ role)"}}
             require(!gauge.unsupported && gauge.message == "42 0 0 1");
             require(gauge.db.user[uid].strings.size() == 2);
             require(gauge.db.user[uid].strings[0][0] == "Line1\nLine2");
+            // Real-intermediate opcode 121 (bit 1), empty-filename 270, and map 160/161/162.
+            gauge.dismiss();
+            gauge.hero = "Chara/Hero.png";
+            gauge.place.map.events.front().pages.front().commands = {
+                {121, 0, {2000015, 10, 0, 0}, {}},
+                {121, 0, {2000015, 3, 0, 0x402}, {}}, // 10 / 3 = 3 in real-intermediate mode
+                {160, 0, {0, 60}, {}},
+                {161, 0, {}, {}},
+                {162, 0, {}, {}},
+                {270, 0, {2, 1}, {""}}, // clear slot 1 graphic
+                {101, 0, {}, {R"(\v[15])"}}
+            };
+            gauge.interact();
+            require(!gauge.unsupported && gauge.message == "3" && gauge.hero.empty());
             require(gauge.db.user[uid].numbers[0][0] == 4);
             require(gauge.db.user[uid].strings[1][0] == "Hello");
             require(gauge.db.user[uid].numbers[1][0] == 7);
