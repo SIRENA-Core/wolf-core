@@ -192,6 +192,13 @@ struct WindowAxis {
     int sample(int pixel) const;
 };
 
+struct TextRun {
+    std::string text;
+    int icon = -1;
+};
+std::vector<TextRun> inline_text(const std::string& text);
+fs::path icon_asset(const fs::path& data, int index);
+
 struct TitlePicture {
     int id = 0;
     std::string file;
@@ -225,6 +232,7 @@ struct TitlePicture {
     bool fading_out = false;
     struct CaptionRow {
         std::string text;
+        std::vector<TextRun> runs;
         int size = 0, x = 0, y = 0, align = 0, spacing = 0;
         bool outline = false, smooth = true;
         int color = 0xffffff;
@@ -280,8 +288,18 @@ struct ScriptIssue {
     uint32_t opcode;
     Args args;
 };
+struct WindowImage {
+    std::string file;
+    int frames = 1;
+};
+struct WindowArt {
+    WindowImage pause, frame, cursor;
+    bool configured = false;
+};
+
 struct World;
 struct Title {
+    WindowArt window_art;
     std::shared_ptr<const World> continuation;
     fs::path image;
     std::vector<Choice> choices;

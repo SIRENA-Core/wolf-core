@@ -2077,6 +2077,8 @@ bool World::shop_menu(int result) {
         options.push_back({std::move(label), {}});
     }
     options.push_back({"离开商店", {}});
+    begin_choices();
+    for (auto& option : options) format_choice(option);
     shop_result = result;
     return true;
 }

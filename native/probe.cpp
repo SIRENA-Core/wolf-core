@@ -58,6 +58,11 @@ json inspect_startup(const fs::path& data) {
     report["menu_frame"] = title.menu_frame;
     report["selection"] = title.selection;
     report["choice_position"] = {title.menu_x,title.menu_y};
+    auto art = [](const WindowImage& entry) {
+        return json{{"file",entry.file},{"frames",entry.frames}};
+    };
+    report["window_art"] = {{"pause",art(title.window_art.pause)},{"frame",art(title.window_art.frame)},
+                            {"cursor",art(title.window_art.cursor)}};
     report["deferred"] = title.deferred;
     report["parallel_issues"] = json::array();
     for (const auto& issue : title.parallel_issues)
@@ -111,8 +116,16 @@ json inspect_choice(const fs::path& data, const std::string& request) {
                                   {"message",!vm.message.empty()},
                                   {"alpha",alpha},{"key_wait",vm.awaiting_key()},
                                   {"waiting",vm.waiting()},{"event",vm.current_event()}});
-        if (!vm.message.empty())
+        if (!vm.message.empty()) {
             out["frames"].back()["text_origin"] = {vm.message_origin.x, vm.message_origin.y, vm.message_size};
+            const auto offset = vm.pause_offset();
+            out["frames"].back()["pause_offset"] = {offset.x,offset.y};
+        }
+        if (!vm.options.empty()) {
+            const auto point = vm.choice_origin();
+            out["frames"].back()["choice_position"] = {point.x,point.y};
+            out["frames"].back()["choice_size"] = vm.choice_size();
+        }
         for (const auto& layer : vm.layers()) {
             if (layer.window_width)
                 out["frames"].back()["windows"][std::to_string(layer.id)] =

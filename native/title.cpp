@@ -429,6 +429,42 @@ Destination transfer(const fs::path& data, const Args& args) {
     return {utf8(path.filename()), x, y, std::move(map), args[3]};
 }
 
+// Interpret icons only at display time. String variables may carry controls
+// through several assignments before they reach a caption or a message.
+std::vector<TextRun> inline_text(const std::string& text) {
+    static const std::regex icon(R"(\\[iI]\[([0-9]{1,6})\])");
+    constexpr size_t max_runs = 4096;
+    std::vector<TextRun> runs;
+    size_t start = 0;
+    for (std::sregex_iterator it(text.begin(),text.end(),icon), end; it != end; ++it) {
+        if (runs.size() + 2 >= max_runs) break;
+        const size_t at = it->position();
+        if (at > start) runs.push_back({text.substr(start,at-start)});
+        runs.push_back({{},std::stoi((*it)[1])});
+        start = at + it->length();
+    }
+    if (start < text.size()) runs.push_back({text.substr(start)});
+    return runs;
+}
+
+fs::path icon_asset(const fs::path& data, int index) {
+    if (index < 0 || index > 999999) throw std::runtime_error("Invalid icon index");
+    const auto digits = std::to_string(index);
+    const auto name = "BasicData/icon" + std::string(digits.size()<3 ? 3-digits.size() : 0,'0') + digits + ".png";
+    auto path = picture_asset(data,name);
+    if (fs::file_size(path) > 2*1024*1024) throw std::runtime_error("Invalid icon size");
+    std::ifstream probe(path, std::ios::binary);
+    std::array<unsigned char,8> magic{};
+    constexpr unsigned char png[8] = {137,80,78,71,13,10,26,10};
+    if (!probe.read(reinterpret_cast<char*>(magic.data()), std::streamsize(magic.size())) ||
+        !std::equal(png, png + 8, magic.begin()))
+        throw std::runtime_error("Icon is not PNG");
+    const auto [w,h] = image_dimensions(path);
+    if (w <= 0 || h <= 0 || w > 512 || h > 512)
+        throw std::runtime_error("Invalid icon size");
+    return path;
+}
+
 std::string plain_text(const std::string& text) {
     static const std::regex ruby(R"(\\r\[([^,\]]+),[^\]]*\])");
     static const std::regex style(R"(\\(?:[cf]|ax|ay|mx|my|space|font)\[(?:\\self\[\d+\]|\\cself\[\d+\]|-?\d+|[^\]]*)\])");
@@ -485,6 +521,22 @@ Title World::title_event(const Event& event, const std::vector<Table>& system,
     return vm.evaluate_title(event, {});
 }
 
+void World::begin_choices() {
+    // Sys3/4/8/14 are captured when command 102 opens. Parallel writes are for
+    // the next menu, unlike Sys5/6 which can move an active pause cursor.
+    menu_origin = {sys.at(3),sys.at(4)};
+    menu_size = sys.contains(8) ? std::clamp(sys.at(8),0,256) : 0;
+    menu_window = sys.at(14) != 0;
+}
+
+void World::format_choice(Choice& choice) {
+    const auto expanded = expand_variables(choice.label);
+    static const std::regex color(R"(^\\c\[(-?[0-9]{1,9})\])");
+    std::smatch match;
+    choice.color = choice_color(db.system,std::regex_search(expanded,match,color) ? std::stoi(match[1]) : 0);
+    choice.label = plain_text(expanded);
+}
+
 Title World::evaluate_title(const Event& event, const Startup& startup) {
     const auto& system = db.system;
     config = startup;
@@ -504,6 +556,22 @@ Title World::evaluate_title(const Event& event, const Startup& startup) {
     automatic_pages[event.id] = size_t(page - event.pages.data());
     frames.push_back({page->commands, 0, 0});
     Title title;
+    if (system.size() > 10) {
+        const auto& table = system[10];
+        auto image = [&](size_t row, bool animated) -> WindowImage {
+            if (row >= table.strings.size() || table.strings[row].empty()) return {};
+            int frames = 1;
+            if (animated && row < table.numbers.size() && !table.numbers[row].empty())
+                frames = std::clamp(table.numbers[row][0],1,1024);
+            return {table.strings[row][0],frames};
+        };
+        // Type 10 stores vertically stacked pause and cursor frames. The
+        // choice background is always a single nine-slice image. Treat an
+        // empty three-row slot as absent so hosts can keep their fallback.
+        auto pause = image(0,true), frame = image(1,false), cursor = image(2,true);
+        title.window_art = {pause,frame,cursor,
+                            !pause.file.empty() || !frame.file.empty() || !cursor.file.empty()};
+    }
     // Reuse the map VM's frame stack, comparisons and arithmetic. Stop at the
     // first interactive choice. Deferred operations are reported to the host.
     unsigned budget = 200000, parallel_budget = 500000;
@@ -544,18 +612,12 @@ Title World::evaluate_title(const Event& event, const Startup& startup) {
         }
         if (cmd.opcode == 102) {
             options = read_choices(frame.program, frame.pc);
+            begin_choices();
             title.choices = options;
-            static const std::regex color(R"(^\\c\[(?:\\self\[(\d)\]|(\d{1,5}))\])");
             for (size_t i = 0; i < title.choices.size(); ++i) {
                 auto& choice = title.choices[i];
                 resolve_title_branch(choice, int(i));
-                std::smatch match;
-                if (std::regex_search(choice.label, match, color)) {
-                    const int index = match[1].matched ? value(1100000 + std::stoi(match[1]))
-                                                       : std::stoi(match[2]);
-                    choice.color = choice_color(system, index);
-                } else choice.color = choice_color(system, 0);
-                choice.label = expand(choice.label);
+                format_choice(choice);
             }
             title.menu_x = sys[3];
             title.menu_y = sys[4];
@@ -816,7 +878,9 @@ bool layout_caption(TitlePicture& layer, std::string source, const Startup& conf
             }
         }
         row.text.append(line,pos);
-        row.text = plain_text(row.text);
+        row.runs = inline_text(plain_text(row.text));
+        row.text.clear();
+        for (const auto& run : row.runs) row.text += run.text;
         const int height = std::max(row.size,line_size);
         row.y = y + dy + height - row.size;
         if (std::abs(row.x)>8192 || std::abs(row.y)>8192 || layer.caption_width>8192) return false;

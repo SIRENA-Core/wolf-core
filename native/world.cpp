@@ -564,7 +564,8 @@ void World::run_commands(unsigned& budget, Parallel* task) {
             cancel_option = std::move(cancel_branch);
             selection = size_t(std::clamp(sys[7], 0, int(options.size()) - 1));
             try {
-                for (auto& option : options) option.label = expand(option.label);
+                begin_choices();
+                for (auto& option : options) format_choice(option);
             } catch (const std::invalid_argument&) {
                 options.clear();
                 cancel_option.reset();

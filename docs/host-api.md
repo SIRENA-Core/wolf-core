@@ -28,6 +28,14 @@
 5. **Diagnostics**:
    - Unsupported opcodes or parameters pause only the failing event/task and populate `world.unsupported`, `world.issue()`, and `world.parallel_issues`. Hosts must surface diagnostics without silently skipping unknown commands.
 
+## Window and text presentation
+
+Read `title.window_art` on startup and again after returning to the title. System database table 10 supplies the pause indicator, choice background and selection cursor in rows 0–2. An empty file means the project omitted that graphic; `configured` is false only when all three are empty, in which case hosts may draw their fallback window and cursor. Resolve nonempty paths with `picture_asset` under the active Data directory and bound decoded dimensions before allocation. Split animated images vertically before stretching the selected frame. Keep the background in one piece and use `WindowAxis` for its nine-slice borders. Hosts that cannot call the C++ helper should split each axis at `min(source / 3, target / 2)` source pixels, keep the corners unscaled, and stretch only the middle segment.
+
+For event choices use `world.choice_origin()` (top center), `choice_size()` and `choice_window()`. Position, size and window flag are captured when command 102 opens (or when the internal shop menu opens); a zero size leaves the font to the host. For text use `message_origin` (top left) and `message_size`. A coordinate of -1 selects the default for that axis. Preserve other negative coordinates, including fully hidden menus. Re-read `pause_offset()` for a visible message as parallel events may update it. See [WOLF system variables](https://silversecond.com/WolfRPGEditor/Help/06systemvalue.html) for Sys1–8 and Sys14.
+
+Text pictures expose ordered `CaptionRow::runs`. For dialogue and choices, call `inline_text` on the expanded display string. A nonnegative `TextRun::icon` selects a resource through `icon_asset`. Measure the complete row before aligning its glyphs and icons. See the [text control reference](https://silversecond.com/WolfRPGEditor/Help/06specialword.html).
+
 ## Native Save Envelope API
 
 - `wolf::decode_native_save(std::span<const std::uint8_t>)` decodes official WOLF Format 3 (UTF-8, versions 158/159) `.sav` envelopes (20-byte header swap, MT19937 128-byte XOR keystream, LZ4 payload, identity, and snapshot bytes).

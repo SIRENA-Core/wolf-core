@@ -56,6 +56,33 @@ void test(const fs::path& root) {
         {180,0,{1}},{151,0,{0x1000000,4}},{121,0,{9000003,-800,0,0}},
         {102,0,{2},{"one","two"}},{401,0,{2}},{101,1,{},{"first"}},
         {401,0,{3}},{101,1,{},{"second"}},{499,0}}};
+    {
+        auto styled = caller;
+        styled.pages.front().commands = {
+            {102,0,{1},{"start"}},{401,0,{2}},
+            {121,1,{9000003,-40,0,0}}, {121,1,{9000008,15,0,0}},
+            {102,1,{1},{R"(\c[1]color)"}},{401,1,{2}},{101,2,{},{"ok"}},{499,1},{499,0}};
+        Event timer{43,"timer",0,0,{Page{}}};
+        timer.pages.front().trigger = 2;
+        timer.pages.front().commands = {{180,0,{1}},{121,0,{9000003,50,0,0}},
+            {121,0,{9000005,10,0,0}},{121,0,{9000014,0,0,0}},{180,0,{60}}};
+        auto skins = system;
+        skins[10].strings = {{"wait.png"},{"window.png"},{"cursor.png"}};
+        skins[10].numbers = {{6},{7},{0}};
+        auto visual = World::title_event(styled,skins,{}, {timer});
+        require(visual.window_art.configured && visual.window_art.pause.frames == 6 &&
+                visual.window_art.frame.frames == 1 && visual.window_art.cursor.frames == 1);
+        auto menu = World::choose_title(visual,0);
+        require(!menu.unsupported && menu.options.size() == 1 && menu.options[0].color == 0x63584d &&
+                menu.options[0].label == "color" && menu.choice_size() == 15 && menu.choice_window());
+        menu.advance_title(3);
+        require(menu.choice_origin() == Point{-40,-1} && menu.pause_offset() == Point{10,-1} &&
+                menu.choice_window());
+        auto blank = system;
+        blank[10].strings = {{},{},{}};
+        auto no_art = World::title_event(startup,blank);
+        require(!no_art.window_art.configured && no_art.window_art.pause.file.empty());
+    }
     auto nested_title = World::title_event(caller,system,{nested});
     require(nested_title.choices.size() == 2 && nested_title.menu_frame == 1);
     require(nested_title.deferred.empty() && nested_title.menu_x == -800);
@@ -195,6 +222,17 @@ void test(const fs::path& root) {
     require(stats.caption_width == 44 && stats.caption_height == 11 &&
             stats.rows_text[1].align == 2 && stats.rows_text[1].spacing == -1 &&
             stats.rows_text[1].size == 9 && stats.rows_text[1].y == -2);
+    auto icons = World::title_event(show,system,{{50,"inline",0,0,-1,{
+        {122,0,{1600007,0},{R"(\i[007]gem\I[12])"}},
+        {150,0,{0x1020,22,0,1,1,1,255,0,0,100,0},{R"(\cself[7] x3)"}}
+    }}});
+    auto item = World::choose_title(icons,1);
+    require(!item.unsupported && item.layers().back().text == "gem x3");
+    const auto& runs = item.layers().back().rows_text.at(0).runs;
+    require(runs.size() == 4 && runs[0].icon == 7 && runs[1].text == "gem" &&
+            runs[2].icon == 12 && runs[3].text == " x3");
+    require(inline_text(R"(\i[-1]\i[1234567]\i[?])").at(0).text == R"(\i[-1]\i[1234567]\i[?])");
+    require(inline_text(R"(\i[0]\i[999])").size() == 2);
     auto credit_title = World::title_event(show,system,{{50,"scroll",0,0,-1,{
         {150,0,{0x1020,22,0,1,1,1,255,0,0,100,0},
             {R"(<C>\space[0]\m[18]\c[1]name\c[0]

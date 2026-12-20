@@ -138,6 +138,7 @@ class NativeTest(unittest.TestCase):
         title = self.probe(archive, "--startup")
         self.assertEqual(title["resolution"], [320, 240])
         self.assertEqual(title["choice_position"], [-1000, -1000])
+        self.assertEqual(title["window_art"]["pause"], {"file": "SystemFile/Text_P.png", "frames": 6})
         self.assertEqual(len(title["choices"]), 3)
         self.assertEqual(title["deferred"], [])
         self.assertTrue(title["audio"][0]["file"].endswith(".mp3"))
@@ -172,6 +173,9 @@ class NativeTest(unittest.TestCase):
         self.assertEqual(report["audio"][0]["pitch"], 80)
         self.assertEqual(report["selection"], 1)
         self.assertEqual(report["choice_position"], [310, 360])
+        self.assertEqual(report["window_art"]["pause"]["file"], "")
+        self.assertEqual(report["window_art"]["cursor"], {"file": "SystemFile/CursorBase.png", "frames": 1})
+        self.assertEqual(report["window_art"]["frame"]["file"], "SystemFile/WindowBase.png")
         for issue in report["parallel_issues"]:
             self.assertNotIn(issue["common"], (13, 22, 25, 26, 37, 38, 43, 47))
             self.assertNotEqual(issue["opcode"], 123)
@@ -243,7 +247,10 @@ class NativeTest(unittest.TestCase):
         self.assertEqual(frames[50]["jump"], 0)
         for frame in (50, 60, 70, 80, 120):
             self.assertTrue(frames[frame]["message"])
+            self.assertEqual(frames[frame]["text_origin"], [20, 172, 12])
+            self.assertEqual(frames[frame]["pause_offset"], [160, 60])
         self.assertFalse(frames[130]["message"])
+        self.assertNotIn("pause_offset", frames[130])
         self.assertTrue(frames[130]["has_hero"])
         self.assertNotIn(63, [i["common"] for i in report["parallel_issues"]])
         self.assertTrue(frames[60].get("windows"))

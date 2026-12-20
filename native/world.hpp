@@ -60,6 +60,10 @@ struct World {
     Point message_origin{-1,-1};
     int message_size = 0;
     bool message_centered = false;
+    Point choice_origin() const { return menu_origin; }
+    Point pause_offset() const { return {sys.at(5),sys.at(6)}; }
+    int choice_size() const { return menu_size; }
+    bool choice_window() const { return menu_window; }
     int face_id() const { return sys.contains(0) ? sys.at(0) : 0; }
     std::vector<Choice> options;
     std::optional<Choice> cancel_option;
@@ -154,9 +158,14 @@ struct World {
 private:
     World() : place{}, player{} {}
     Title load_title();
+    void begin_choices();
+    void format_choice(Choice& choice);
+    Point menu_origin{-1,-1};
+    int menu_size = 0;
+    bool menu_window = true;
     // The title map is queryable before the first playable transfer.
     bool title_scene = false;
-    std::map<int, int> sys{{1,-1},{2,-1},{3,-1},{4,-1},{14,1},{20,-1},{31,60},{61,-1},{65,255},
+    std::map<int, int> sys{{1,-1},{2,-1},{3,-1},{4,-1},{5,-1},{6,-1},{14,1},{20,-1},{31,60},{61,-1},{65,255},
                            {95,100},{96,100},{97,100},{98,100}};
     struct Call {
         uint32_t id = 0;

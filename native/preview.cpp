@@ -46,37 +46,66 @@ auto font(float size) {
     return own<TTF_CloseFont>(TTF_OpenFont(file, size));
 }
 
-auto render_caption(TTF_Font* face, const TitlePicture& picture) {
+auto render_caption(TTF_Font* face, const TitlePicture& picture, const fs::path& data,
+                    std::map<int, std::shared_ptr<SDL_Surface>>& icons) {
     int width = std::max(1,picture.caption_width);
     const int height = std::max(1,picture.caption_height);
-    std::vector<int> widths;
+    std::vector<int> widths, advances;
     for (const auto& row : picture.rows_text) {
         check(TTF_SetFontSize(face,float(row.size)));
-        int w = 0, h = 0;
-        if (!row.text.empty()) check(TTF_GetStringSize(face,row.text.data(),row.text.size(),&w,&h));
-        if (w > 16384 || int64_t(w)*h > 4*1024*1024)
-            throw std::runtime_error("Caption line exceeds texture limit");
-        const int letters = int(std::count_if(row.text.begin(),row.text.end(),
-            [](unsigned char c) { return (c & 0xc0) != 0x80; }));
-        // Approximate tracking by fitting the rendered line to its adjusted width.
-        w = std::max(0,w + std::max(letters-1,0)*row.spacing);
-        widths.push_back(w);
-        width = std::max(width,w+row.x);
+        int total = 0;
+        for (const auto& run : row.runs) {
+            int w = row.size, h = 0;
+            if (run.icon < 0) {
+                check(TTF_GetStringSize(face,run.text.data(),run.text.size(),&w,&h));
+                if (w > 16384 || int64_t(w)*h > 4*1024*1024)
+                    throw std::runtime_error("Caption line exceeds texture limit");
+                const int letters = int(std::count_if(run.text.begin(),run.text.end(),
+                    [](unsigned char c) { return (c & 0xc0) != 0x80; }));
+                // Approximate tracking by fitting the rendered line to its adjusted width.
+                w = std::max(0,w + std::max(letters-1,0)*row.spacing);
+            }
+            advances.push_back(w);
+            total += w;
+        }
+        widths.push_back(total);
+        width = std::max(width,total+row.x);
     }
     if (width > 8192 || height > 8192 || int64_t(width)*height > 2*1024*1024)
         throw std::runtime_error("Caption exceeds texture limit");
     auto surface = own<SDL_DestroySurface>(SDL_CreateSurface(width,height,SDL_PIXELFORMAT_RGBA32));
     check(SDL_ClearSurface(surface.get(),0,0,0,0));
+    size_t part = 0;
     for (size_t i = 0; i < widths.size(); ++i) {
         const auto& row = picture.rows_text[i];
-        if (!widths[i] || row.text.empty()) continue;
         check(TTF_SetFontSize(face,float(row.size)));
         const auto render = row.smooth ? TTF_RenderText_Blended : TTF_RenderText_Solid;
         const SDL_Color color{Uint8(row.color>>16),Uint8(row.color>>8),Uint8(row.color),255};
-        auto line = own<SDL_DestroySurface>(render(face,row.text.data(),row.text.size(),color));
-        SDL_Rect dest{row.x + (width-widths[i])*row.align/2,
-                      row.y + (row.size-line->h)/2,widths[i],line->h};
-        check(SDL_BlitSurfaceScaled(line.get(),nullptr,surface.get(),&dest,SDL_SCALEMODE_NEAREST));
+        int x = row.x + (width-widths[i])*row.align/2;
+        for (const auto& run : row.runs) {
+            SDL_Rect dest{x,row.y,advances[part++],row.size};
+            x += dest.w;
+            if (!dest.w) continue;
+            if (run.icon >= 0) {
+                auto [it, added] = icons.try_emplace(run.icon);
+                if (added) {
+                    try {
+                        auto* raw = SDL_LoadPNG(utf8(icon_asset(data,run.icon)).c_str());
+                        if (!raw) throw std::runtime_error(SDL_GetError());
+                        it->second.reset(raw, SDL_DestroySurface);
+                    } catch (const std::exception& e) {
+                        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,"Icon %d: %s",run.icon,e.what());
+                    }
+                }
+                if (it->second)
+                    check(SDL_BlitSurfaceScaled(it->second.get(),nullptr,surface.get(),&dest,SDL_SCALEMODE_NEAREST));
+            } else {
+                auto glyph = own<SDL_DestroySurface>(render(face,run.text.data(),run.text.size(),color));
+                dest.y += (row.size-glyph->h)/2;
+                dest.h = glyph->h;
+                check(SDL_BlitSurfaceScaled(glyph.get(),nullptr,surface.get(),&dest,SDL_SCALEMODE_NEAREST));
+            }
+        }
     }
     return surface;
 }
@@ -131,6 +160,7 @@ class Preview {
     std::unique_ptr<World> menu;
     uint64_t chosen_at = 0;
     std::map<std::string, decltype(image)> layers;
+    std::map<int, std::shared_ptr<SDL_Surface>> icons;
     std::optional<Scene> scene;
     Audio audio;
     bool quest_preview = false, static_test = false;
@@ -302,8 +332,8 @@ class Preview {
                 }
                 texture = layers.at(key).get();
             } else {
-                if (p.text.empty()) continue;
-                auto glyphs = render_caption(picture_font.get(),p);
+                if (p.rows_text.empty()) continue;
+                auto glyphs = render_caption(picture_font.get(),p,data,icons);
                 label = own<SDL_DestroyTexture>(SDL_CreateTextureFromSurface(renderer, glyphs.get()));
                 texture = label.get();
             }
@@ -880,6 +910,14 @@ public:
                 require(!scene->world.talking());
             }
         };
+        // Quest progress changes which page is active at the NPC's tile.
+        // The script position query also finds inactive and nearby events.
+        auto active_at = [&](Point cell) {
+            const auto& w = scene->world;
+            return std::any_of(w.place.map.events.begin(),w.place.map.events.end(),[&](const Event& e) {
+                return int(e.x) == cell.x && int(e.y) == cell.y && w.active_page(e);
+            });
+        };
         auto approach = [&] {
             confirm(6);
             walk(SDLK_RIGHT, 12);
@@ -892,7 +930,7 @@ public:
         require(scene->world.db.state[0].numbers[12][0] == 5 &&
                 scene->world.db.state[6].numbers[0][0] == 0);
         confirm(4);
-        require(!scene->world.talking() && !scene->world.event_at({18,10}));
+        require(!scene->world.talking() && !active_at({18,10}));
         key(SDLK_ESCAPE);
         enable_quest_preview();
         approach();
@@ -900,7 +938,7 @@ public:
         confirm(4);
         require(w.message.find("10") != std::string::npos);
         confirm(3);
-        require(!w.talking() && !w.event_at({32,6}) && w.event_at({18,10}));
+        require(!w.talking() && !active_at({32,6}) && active_at({18,10}));
         require(w.db.state[6].numbers[0][2] == 13);
         draw();
         walk(SDLK_DOWN, 5);
@@ -936,7 +974,7 @@ public:
         confirm(2);
         require(w.message.find(w.db.user[2].strings[17][0]) != std::string::npos);
         confirm(1);
-        require(!w.event_at({9,15}) && w.followers.size() == 2 && w.db.state[6].numbers[0][3] == 14);
+        require(!active_at({9,15}) && w.followers.size() == 2 && w.db.state[6].numbers[0][3] == 14);
         require(w.db.state[7].numbers[17][0] == 0);
         confirm(1);
         tick(now + 167);
