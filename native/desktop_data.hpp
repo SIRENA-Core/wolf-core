@@ -2,6 +2,7 @@
 
 #include "wolf.hpp"
 #include <fstream>
+#include <limits>
 #include <random>
 #include <stdexcept>
 #ifdef _WIN32
@@ -40,6 +41,12 @@ class DesktopData {
             directory = scratch / "Data";
             archive.extract_to(directory);
         }
+        const auto game_dat = directory / "BasicData" / "Game.dat";
+        const auto loose_game_dat = game / "Game.dat";
+        if (!fs::is_regular_file(game_dat) && fs::is_regular_file(loose_game_dat)) {
+            fs::create_directories(game_dat.parent_path());
+            fs::copy_file(loose_game_dat, game_dat, fs::copy_options::overwrite_existing);
+        }
 #ifdef _WIN32
         std::ifstream game_file(directory / "BasicData/Game.dat", std::ios::binary);
         std::array<char,10> header{};
@@ -47,31 +54,69 @@ class DesktopData {
             (header[1] != 'W' || header[9] == 0)) {
             set_text_decoder([](std::span<const std::uint8_t> bytes) -> std::string {
                 if (bytes.empty()) return {};
-                bool gb2312_range = true;
-                for (uint8_t byte : bytes) {
-                    if (byte >= 0x80 && !(byte >= 0xa1 && byte <= 0xdf)) {
-                        gb2312_range = false;
-                        break;
-                    }
-                }
-                auto decode = [&](UINT code_page) -> std::string {
+                auto decode = [&](UINT code_page, std::wstring& wide) -> bool {
+                    if (bytes.size() > size_t(std::numeric_limits<int>::max())) return false;
                     const int length = int(bytes.size());
-                    const int wide_size = MultiByteToWideChar(code_page, 0,
+                    const int size = MultiByteToWideChar(code_page, MB_ERR_INVALID_CHARS,
                         reinterpret_cast<const char*>(bytes.data()), length, nullptr, 0);
-                    if (wide_size <= 0) return {};
-                    std::wstring wide(wide_size, L'\0');
-                    MultiByteToWideChar(code_page, 0, reinterpret_cast<const char*>(bytes.data()),
-                                        length, wide.data(), wide_size);
-                    const int utf8_size = WideCharToMultiByte(CP_UTF8, 0, wide.data(), wide_size,
-                                                              nullptr, 0, nullptr, nullptr);
-                    if (utf8_size <= 0) return {};
-                    std::string result(utf8_size, '\0');
-                    WideCharToMultiByte(CP_UTF8, 0, wide.data(), wide_size, result.data(),
-                                        utf8_size, nullptr, nullptr);
+                    if (size <= 0) return false;
+                    wide.assign(size_t(size), L'\0');
+                    return MultiByteToWideChar(code_page, MB_ERR_INVALID_CHARS,
+                        reinterpret_cast<const char*>(bytes.data()), length,
+                        wide.data(), size) > 0;
+                };
+                auto to_utf8 = [](const std::wstring& wide) -> std::string {
+                    const int size = WideCharToMultiByte(CP_UTF8, 0, wide.data(), int(wide.size()),
+                                                         nullptr, 0, nullptr, nullptr);
+                    if (size <= 0) return {};
+                    std::string result(size_t(size), '\0');
+                    WideCharToMultiByte(CP_UTF8, 0, wide.data(), int(wide.size()), result.data(),
+                                        size, nullptr, nullptr);
                     return result;
                 };
-                auto result = decode(gb2312_range ? 936u : 932u);
-                return result.empty() ? decode_cp932(bytes) : result;
+                auto inspect = [](const std::wstring& wide) {
+                    struct Info { int bad = 0, kana = 0; } info;
+                    for (wchar_t c : wide) {
+                        const uint32_t u = uint32_t(c);
+                        if ((u >= 0xe000 && u <= 0xf8ff) || u == 0xfffd ||
+                            (u >= 0xff61 && u <= 0xff9f)) ++info.bad;
+                        if (u >= 0x3040 && u <= 0x30ff) ++info.kana;
+                    }
+                    return info;
+                };
+                std::wstring wide936, wide932;
+                const bool ok936 = decode(936, wide936);
+                const bool ok932 = decode(932, wide932);
+                if (ok936 || ok932) {
+                    if (ok936 && ok932) {
+                        const auto a = inspect(wide936), b = inspect(wide932);
+                        bool gbk_shape = true;
+                        for (size_t i = 0; i < bytes.size();) {
+                            const uint8_t lead = bytes[i];
+                            if (lead < 0x80) { ++i; continue; }
+                            if (lead >= 0xa1 && lead <= 0xfe && i + 1 < bytes.size() &&
+                                bytes[i + 1] >= 0xa1 && bytes[i + 1] <= 0xfe) {
+                                i += 2;
+                                continue;
+                            }
+                            gbk_shape = false;
+                            break;
+                        }
+                        // Kana in Shift-JIS is a strong signal; otherwise a
+                        // GB2312-shaped byte stream wins (common GBK text,
+                        // including fullwidth punctuation whose trail bytes
+                        // exceed 0xdf), and remaining streams prefer CP932.
+                        if (b.kana > a.kana && b.bad == 0) return to_utf8(wide932);
+                        if (a.bad > b.bad) return to_utf8(wide932);
+                        if (gbk_shape) return to_utf8(wide936);
+                        if (b.bad == 0) return to_utf8(wide932);
+                        return to_utf8(wide936);
+                    }
+                    return to_utf8(ok936 ? wide936 : wide932);
+                }
+                auto result = decode_cp932(bytes);
+                return result.empty() ? std::string(reinterpret_cast<const char*>(bytes.data()),
+                                                     bytes.size()) : result;
             });
         }
 #endif

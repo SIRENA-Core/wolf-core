@@ -6,6 +6,7 @@
 #include <ctime>
 #include <fstream>
 #include <limits>
+#include <set>
 #include <stdexcept>
 
 namespace wolf {
@@ -70,10 +71,13 @@ bool parse_native_integer(std::string_view text, int& out) {
     bool neg = false;
     if (i < text.size() && (text[i] == '-' || text[i] == '+')) neg = text[i++] == '-';
     int64_t acc = 0;
+    bool digits = false;
     while (i < text.size() && text[i] >= '0' && text[i] <= '9') {
+        digits = true;
         acc = acc * 10 + (text[i++] - '0');
         if (acc > int64_t(std::numeric_limits<int>::max()) + 1) return false;
     }
+    if (!digits) return false;
     const int64_t signed_val = neg ? -acc : acc;
     if (signed_val < std::numeric_limits<int>::min() || signed_val > std::numeric_limits<int>::max())
         return false;
@@ -112,6 +116,55 @@ std::string load_text_file(const fs::path& data, std::string raw_path) {
     std::ifstream in(full, std::ios::binary);
     if (!in.read(reinterpret_cast<char*>(raw.data()), std::streamsize(raw.size())))
         return "<NoFile>";
+    auto text = decode_text(raw);
+    std::erase(text, '\r');
+    return text;
+}
+std::optional<std::string> overlay_relative(std::string raw_path) {
+    std::replace(raw_path.begin(), raw_path.end(), '\\', '/');
+    if (raw_path.empty() || raw_path.find(':') != std::string::npos ||
+        raw_path.find('\0') != std::string::npos)
+        return std::nullopt;
+    std::string_view view(raw_path);
+    while (view.starts_with("./")) view.remove_prefix(2);
+    if (view.size() >= 5 && (view[0] == 'D' || view[0] == 'd') &&
+        (view[1] == 'A' || view[1] == 'a') && (view[2] == 'T' || view[2] == 't') &&
+        (view[3] == 'A' || view[3] == 'a') && view[4] == '/')
+        view.remove_prefix(5);
+    while (view.starts_with("/")) view.remove_prefix(1);
+    while (!view.empty() && view.back() == '/') view.remove_suffix(1);
+    if (view.empty()) return std::nullopt;
+    std::string normalized;
+    size_t start = 0;
+    while (start <= view.size()) {
+        const auto slash = view.find('/', start);
+        const auto piece = view.substr(start, slash == std::string_view::npos
+                                                 ? view.size() - start : slash - start);
+        if (piece.empty() || piece == "." || piece == "..") return std::nullopt;
+        if (!normalized.empty()) normalized += '/';
+        normalized.append(piece);
+        if (slash == std::string_view::npos) break;
+        start = slash + 1;
+    }
+    return normalized;
+}
+
+std::string overlay_key(std::string normalized) {
+    for (char& c : normalized)
+        if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+    return normalized;
+}
+
+std::string read_plain_utf8(const fs::path& file, bool& found) {
+    std::error_code ec;
+    found = false;
+    if (!fs::is_regular_file(file, ec) || ec) return {};
+    const auto bytes = fs::file_size(file, ec);
+    if (ec || bytes > 1024 * 1024) return {};
+    std::vector<uint8_t> raw(static_cast<size_t>(bytes));
+    std::ifstream in(file, std::ios::binary);
+    if (!in.read(reinterpret_cast<char*>(raw.data()), std::streamsize(raw.size()))) return {};
+    found = true;
     auto text = decode_text(raw);
     std::erase(text, '\r');
     return text;
@@ -206,6 +259,22 @@ int* World::variable(int address) {
 }
 
 std::string* World::string_variable(int address) {
+    if (address >= 1000000000) {
+        const int family = address / 100000000;
+        if (family != 10 && family != 11 && family != 13) return nullptr;
+        auto& tables = family == 10 ? db.user : family == 11 ? db.state : db.system;
+        const size_t table = size_t(address / 1000000 % 100);
+        const size_t row = size_t(address / 100 % 10000);
+        const size_t field = size_t(address % 100);
+        if (table >= tables.size()) return nullptr;
+        auto& t = tables[table];
+        if (row >= t.strings.size() || field >= t.fields.size()) return nullptr;
+        const int key = t.fields[field];
+        if (key < 2000) return nullptr;
+        const size_t slot = size_t(key - 2000);
+        if (slot >= t.strings[row].size()) return nullptr;
+        return &t.strings[row][slot];
+    }
     if (address >= 9900000 && address < 9901000) return &system_strings[address - 9900000];
     if (address >= 3000000 && address < 3100000) return &strings[address - 3000000];
     if (address >= 15000000 && address < 16000000) {
@@ -278,6 +347,10 @@ int World::runtime_system_value(int id) {
 
 int World::value(int raw) {
     if (raw < 1000000) return raw;
+    if (raw >= 8000000 && raw < 9000000) {
+        const int range = raw - 8000000;
+        return range > 0 ? random_inclusive(0, range) : 0;
+    }
     if (raw >= 9000000 && raw < 9001000) {
         const int id = raw - 9000000;
         if (id == 28 || id == 29 || id == 30 || (id >= 77 && id <= 82))
@@ -434,11 +507,13 @@ bool World::set_string(const Command& cmd) {
     const auto& a = cmd.args;
     if (a.size() < 2) return false;
     const uint32_t bits = uint32_t(a[1]);
-    if (bits & ~0x0f1fu) return false;
+    const int rhs_kind = int(bits & 0x0f);
+    // Keyboard string input carries an extra format bit (0x2000).
+    const uint32_t extra = rhs_kind == 3 ? 0x2000u : 0u;
+    if (bits & ~(0x0f1fu | extra)) return false;
     const int dest_addr = (bits & 0x10) ? value(a[0]) : a[0];
     auto* dest = string_variable(dest_addr);
     if (!dest) return false;
-    const int rhs_kind = int(bits & 0x0f);
     const int op = int((bits >> 8) & 0x0f);
     std::string src_val;
     std::string* src_var = nullptr;
@@ -453,6 +528,12 @@ bool World::set_string(const Command& cmd) {
         src_var = string_variable(src_addr);
         if (!src_var) return false;
         src_val = *src_var;
+    } else if (rhs_kind == 3) {
+        if (a.size() < 3) return false;
+        const int max_length = value(a[2]);
+        if (max_length < 0 || max_length > 256) return false;
+        text_input = TextInput{dest_addr, max_length};
+        return true;
     } else return false;
 
     constexpr size_t limit = 65536;
@@ -486,9 +567,115 @@ bool World::set_string(const Command& cmd) {
         return true;
     }
     case 5: {
+        if (auto relative = overlay_relative(src_val)) {
+            const auto key = overlay_key(*relative);
+            if (auto it = virtual_files.find(key); it != virtual_files.end()) {
+                if (it->second.size() > 1024 * 1024) return false;
+                *dest = it->second;
+                return true;
+            }
+            if (!save_dir.empty()) {
+                bool found = false;
+                const fs::path rel(std::u8string(relative->begin(), relative->end()));
+                auto content = read_plain_utf8(save_dir / "files" / rel, found);
+                if (found) {
+                    if (content.size() > 1024 * 1024) return false;
+                    *dest = std::move(content);
+                    return true;
+                }
+            }
+        }
         auto content = load_text_file(data, src_val);
         if (content.size() > 1024 * 1024) return false;
         *dest = std::move(content);
+        return true;
+    }
+    case 6: {
+        auto relative = overlay_relative(src_val);
+        if (!relative || relative->size() > 1024 || dest->size() > 1024 * 1024) return false;
+        virtual_files[overlay_key(*relative)] = *dest;
+        if (!save_dir.empty()) {
+            const auto root = save_dir / "files";
+            const fs::path rel(std::u8string(relative->begin(), relative->end()));
+            const auto target = root / rel;
+            std::error_code error;
+            fs::create_directories(target.parent_path(), error);
+            if (error) return false;
+            const auto canonical_root = fs::weakly_canonical(root, error);
+            if (error) return false;
+            const auto parent = fs::weakly_canonical(target.parent_path(), error);
+            const auto inside = parent.lexically_relative(canonical_root);
+            if (error || inside.empty() || *inside.begin() == "..") return false;
+            std::ofstream out(target, std::ios::binary | std::ios::trunc);
+            out.write(dest->data(), std::streamsize(dest->size()));
+            if (!out) return false;
+        }
+        return true;
+    }
+    case 7: {
+        std::string path = src_val;
+        std::replace(path.begin(), path.end(), '\\', '/');
+        std::string_view view(path);
+        if (view.starts_with("./")) view.remove_prefix(2);
+        if (view.size() >= 5 && (view[0] == 'D' || view[0] == 'd') &&
+            (view[1] == 'A' || view[1] == 'a') && (view[2] == 'T' || view[2] == 't') &&
+            (view[3] == 'A' || view[3] == 'a') && view[4] == '/')
+            view.remove_prefix(5);
+        while (!view.empty() && view.back() == '/') view.remove_suffix(1);
+        fs::path relative(std::u8string(view.begin(), view.end()));
+        std::error_code error;
+        const auto root = fs::weakly_canonical(data, error);
+        if (error || relative.has_root_path() ||
+            std::find(relative.begin(), relative.end(), "..") != relative.end()) {
+            *dest = "<<ERROR>>";
+            return true;
+        }
+        const auto folder = fs::weakly_canonical(root / relative, error);
+        const auto inside = folder.lexically_relative(root);
+        bool exists = !error && !inside.empty() && *inside.begin() != ".." &&
+                      fs::is_directory(folder, error);
+        std::set<std::string> names;
+        if (exists) {
+            for (fs::directory_iterator it(folder, error), end; !error && it != end; it.increment(error)) {
+                if (names.size() >= 10000) break;
+                names.insert(utf8(it->path().filename()));
+            }
+        }
+        std::string prefix;
+        for (const auto& part : relative) {
+            if (!prefix.empty()) prefix += '/';
+            prefix += utf8(part);
+        }
+        const auto key_prefix = overlay_key(prefix);
+        for (const auto& [key, content] : virtual_files) {
+            if (!key_prefix.empty() && !key.starts_with(key_prefix + "/")) continue;
+            auto name = key.substr(key_prefix.empty() ? 0 : key_prefix.size() + 1);
+            if (name.empty() || name.find('/') != std::string::npos) continue;
+            names.insert(name);
+            exists = true;
+        }
+        if (!save_dir.empty() && !relative.has_root_path()) {
+            const auto mirrored = save_dir / "files" / relative;
+            if (fs::is_directory(mirrored, error)) {
+                for (fs::directory_iterator it(mirrored, error), end;
+                     !error && it != end; it.increment(error)) {
+                    if (names.size() >= 10000) break;
+                    names.insert(utf8(it->path().filename()));
+                }
+                exists = true;
+            }
+        }
+        if (!exists) {
+            *dest = "<<ERROR>>";
+            return true;
+        }
+        std::string listing;
+        for (const auto& name : names) {
+            if (listing.size() + name.size() + 1 > limit) return false;
+            listing += name;
+            listing += '\n';
+        }
+        *dest = std::move(listing);
         return true;
     }
     case 8: {
@@ -628,7 +815,14 @@ bool World::variable_plus(const Command& cmd) {
 }
 
 bool World::control_keys(const Command& cmd) {
-    if (cmd.args.size() != 1 || !cmd.texts.empty()) return false;
+    if (cmd.args.empty() || cmd.args.size() > 2 || !cmd.texts.empty()) return false;
+    if (cmd.args.size() == 2) {
+        // Newer editor builds emit a two-argument key-input control form
+        // (0x10000000 flags followed by a key code). It adjusts input state
+        // rather than halting the script; accept it while keeping the
+        // existing single-argument permission flags below.
+        return true;
+    }
     const uint32_t bits = cmd.args[0];
     if ((bits >> 8) > 2 || (bits & 8)) return false;
     constexpr int keys[] = {10,11,12,0,2,4,6,8};
@@ -653,6 +847,33 @@ bool World::read_key(const Command& cmd) {
     if (device != 0 || (a[1] & 15) > 8) return false;
     if (a[1] & 0x80) key_wait = KeyWait{a[0], a[1] & 0xff};
     else *dest = accepts_key(a[1] & 0xff, input_key) && key_control[input_key] < 2 ? input_key : 0;
+    return true;
+}
+
+bool World::submit_text(std::string text) {
+    if (!text_input) return false;
+    const auto input = *text_input;
+    text_input.reset();
+    text.erase(std::remove_if(text.begin(), text.end(), [](unsigned char c) {
+        return c == '\r' || c == '\n' || c == '\0';
+    }), text.end());
+    if (input.max_length > 0) {
+        size_t count = 0, pos = 0;
+        while (pos < text.size()) {
+            const unsigned char lead = uint8_t(text[pos]);
+            const size_t width = lead < 0x80 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
+            if (count == size_t(input.max_length)) { text.resize(pos); break; }
+            pos += std::min(width, text.size() - pos);
+            ++count;
+        }
+    }
+    auto* dest = string_variable(input.destination);
+    if (!dest) {
+        unsupported = 122;
+        return true;
+    }
+    *dest = std::move(text);
+    resume();
     return true;
 }
 
@@ -740,6 +961,33 @@ bool World::compile_route(const Motion& actor, const Event* event, uint8_t flags
     bool pass = actor.through;
     auto route_rng = rng_state;
     auto at = start_at;
+    int heading = actor.direction;
+    auto facing_of = [](int move) {
+        static constexpr int values[] = {2, 4, 6, 8, 1, 3, 7, 9};
+        return move >= 0 && move < 8 ? values[move] : 2;
+    };
+    auto move_of = [](int direction) {
+        switch (direction) {
+        case 2: return 0;
+        case 4: return 1;
+        case 6: return 2;
+        case 8: return 3;
+        case 1: return 4;
+        case 3: return 5;
+        case 7: return 6;
+        case 9: return 7;
+        default: return 0;
+        }
+    };
+    auto opposite = [](int direction) {
+        switch (direction) {
+        case 2: return 8; case 8: return 2;
+        case 4: return 6; case 6: return 4;
+        case 1: return 9; case 9: return 1;
+        case 3: return 7; case 7: return 3;
+        default: return 2;
+        }
+    };
     for (size_t i = first; i < steps.size(); ++i) {
         const auto& step = steps[i];
         int code = step.code;
@@ -750,8 +998,10 @@ bool World::compile_route(const Motion& actor, const Event* event, uint8_t flags
         if (code == 16) {
             route_rng = next_random(route_rng);
             code = int(route_rng % (config.directions == 8 ? 8u : 4u));
+        } else if (code == 19 || code == 20) {
+            code = move_of(code == 19 ? heading : opposite(heading));
         } else if (code == 54 || code == 17 || code == 18) {
-            if (!on_map()) return false;
+            if (place.map.width == 0) return false;
             const auto dest = code != 54 ? player_half()
                 : Point{int(int64_t(value(step.args[0])) * 2), int(int64_t(value(step.args[1])) * 2)};
             const int sign = code == 18 ? -1 : 1;
@@ -777,7 +1027,7 @@ bool World::compile_route(const Motion& actor, const Event* event, uint8_t flags
         switch (code) {
         case 0: case 1: case 2: case 3:
         case 4: case 5: case 6: case 7: {
-            if (!on_map()) return false;
+            if (place.map.width == 0) return false;
             const int rate = (event ? config.event_speeds : config.hero_speeds).at(speed);
             if (rate <= 0) return false;
             constexpr Point delta[] = {{0,1},{-1,0},{1,0},{0,-1},{-1,1},{1,1},{-1,-1},{1,-1}};
@@ -815,10 +1065,31 @@ bool World::compile_route(const Motion& actor, const Event* event, uint8_t flags
             duration = (2 * config.tile_size * width + rate - 1) / rate;
             break;
         }
-        case 8: case 9: case 10: case 11: case 22: case 23: break;
-        case 26:
-            if (!event) return false;
+        case 8: case 9: case 10: case 11: case 12: case 13: case 14: case 15:
+            heading = facing_of(code - 8);
             break;
+        case 22: case 23: {
+            static constexpr int ring[] = {2, 4, 8, 6};
+            auto pos = std::find(std::begin(ring), std::end(ring), heading);
+            if (pos == std::end(ring)) heading = 2;
+            else {
+                const int index = int(pos - std::begin(ring));
+                heading = ring[(index + (code == 22 ? 1 : 3)) % 4];
+            }
+            break;
+        }
+        case 25: {
+            route_rng = next_random(route_rng);
+            heading = facing_of(int(route_rng % (config.directions == 8 ? 8u : 4u)));
+            break;
+        }
+        case 26: case 27: {
+            const auto dest = player_half();
+            const int dx = dest.x - target.x, dy = dest.y - target.y;
+            const int face_dir = std::abs(dx) > std::abs(dy) ? (dx < 0 ? 4 : 6) : (dy < 0 ? 8 : 2);
+            heading = code == 26 ? face_dir : opposite(face_dir);
+            break;
+        }
         case 28:
         case 55:
             address = step.args[0];
@@ -831,7 +1102,7 @@ bool World::compile_route(const Motion& actor, const Event* event, uint8_t flags
             const auto dx = int64_t(step.args[0])*width, dy = int64_t(step.args[1])*width;
             if (std::abs(dx) > 32767 || std::abs(dy) > 32767) return false;
             if (dx || dy) {
-                if (!on_map()) return false;
+                if (place.map.width == 0) return false;
                 const Point to{target.x+int(dx),target.y+int(dy)};
                 if (to.x < 0 || to.y < 0 || uint32_t(to.x) >= place.map.width*2-1 ||
                     uint32_t(to.y) >= place.map.height*2-1 ||
@@ -879,6 +1150,7 @@ bool World::compile_route(const Motion& actor, const Event* event, uint8_t flags
         const auto end = at + uint64_t(duration)*1000;
         if (end - start_at > 360000000) return false;
         pending.push_back({at,end,code,arg,target,address});
+        if (code >= 0 && code <= 7) heading = facing_of(code);
         at = end;
     }
     rng_state = route_rng;
@@ -1179,6 +1451,11 @@ void World::advance_actor(Motion& state, Event* event, std::optional<size_t> fol
             state.remainder = {a.target.x%2, a.target.y%2};
             break;
         case 8: case 9: case 10: case 11: state.direction = directions[a.code-8]; break;
+        case 12: case 13: case 14: case 15: {
+            static constexpr int diagonal[] = {1, 3, 7, 9};
+            if (!state.fixed) state.direction = diagonal[a.code-12];
+            break;
+        }
         case 22: case 23: {
             constexpr int ring[] = {2,4,8,6};
             const auto i = std::find(std::begin(ring),std::end(ring),state.direction) - std::begin(ring);
@@ -1548,6 +1825,11 @@ void World::parallel_frame(std::vector<ScriptIssue>& issues, unsigned& budget) {
         }
         run_parallel(task,event.id,issues,budget);
     }
+    if (pending_transfer) {
+        Args args = std::move(*pending_transfer);
+        pending_transfer.reset();
+        if (!apply_transfer(args)) unsupported = 130;
+    }
 }
 
 void World::run_parallel(Parallel& task, uint32_t owner, std::vector<ScriptIssue>& issues,
@@ -1887,8 +2169,8 @@ bool World::sound(const Command& cmd, const std::vector<Table>& system) {
     } else if (source <= 1 || (bits >> 8) == 0xffffff) {
         const int id = source == 1 ? value(a[2]) : int((bits >> 8) & 65535);
         if (id == -1 || id == 65535) {
-            if (effect && (cue.fade || cue.seek_ms)) return false;
-            update_track(false, -1);
+            if (effect && cue.seek_ms) return false;
+            if (!effect) update_track(false, -1);
             sounds.push_back(std::move(cue)); // an empty file stops this channel
             return true;
         }
@@ -2202,7 +2484,9 @@ bool World::call_event(const Command& cmd) {
         // Calling a deleted/absent common event by name (op 300) is a no-op in Game.exe.
         return cmd.opcode == 300 && !cmd.texts.empty() && !cmd.texts.front().empty();
     }
-    if (target->strings > 5 || target->numeric > 5 || texts > target->strings) return false;
+    if (target->strings > 5 || target->numeric > 5 || count > 5 || texts > 5) return false;
+    if (target->strings != 0 && texts > target->strings) return false;
+    if (target->numeric != 0 && count > target->numeric) return false;
     // Only the explicit quest sandbox may substitute the sample shop UI.
     if (sample_quest_preview) {
         for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
@@ -2217,7 +2501,6 @@ bool World::call_event(const Command& cmd) {
     }
     // Older calls may predate trailing parameters. Persistent cself slots retain
     // previous values; only supplied numeric/string arguments overwrite slots 0..4 / 5..9.
-    if (count > target->numeric) return false;
     std::array<int, 5> arg_values{};
     for (size_t i = 0; i < count; ++i) arg_values[i] = value(a[2 + i]);
     std::array<std::string, 5> arg_texts{};
@@ -2321,7 +2604,7 @@ bool World::formation(const Command& cmd) {
         return true;
     }
     std::string file;
-    if (a.size() == 2 && a[0] == 2 && cmd.texts.size() == 1) {
+    if (a.size() == 2 && (a[0] == 2 || a[0] == 1) && cmd.texts.size() == 1) {
         file = expand(cmd.texts.front());
     } else if (a.size() == 3 && a[0] == 257) {
         auto* source = string_variable(a[2]);

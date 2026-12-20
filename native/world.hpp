@@ -1,6 +1,7 @@
 #pragma once
 #include "wolf.hpp"
 #include <map>
+#include <unordered_map>
 
 namespace wolf {
 enum class Facing : int { down = 2, left = 4, right = 6, up = 8 };
@@ -44,6 +45,7 @@ struct Effects {
 struct World {
     fs::path data;
     fs::path save_dir;
+    std::unordered_map<std::string, std::string> virtual_files;
     unsigned games_saved = 0, games_loaded = 0;
     Destination place;
     TileSet set;
@@ -115,8 +117,11 @@ struct World {
     void interact();
     void dismiss();
     void update(uint64_t milliseconds);
-    bool waiting() const { return wake != 0 || awaiting_key(); }
+    bool waiting() const { return wake != 0 || awaiting_key() || awaiting_text(); }
     bool awaiting_key() const { return key_wait.has_value(); }
+    bool awaiting_text() const { return text_input.has_value(); }
+    int text_input_max() const { return text_input ? text_input->max_length : 0; }
+    bool submit_text(std::string text);
     bool accepts_auto_confirm() const {
         return !unsupported && options.empty() &&
                (!message.empty() || (key_wait && key_control[10] < 2 &&
@@ -132,6 +137,7 @@ struct World {
         return db.state[6].numbers[0][0];
     }
     bool on_map() const { return !title_scene && place.map.width != 0; }
+    bool live_title() const { return parallel_title; }
     bool continuous() const { return choice_frame >= 0; }
     Point camera_origin(Point player_pixels, int width, int height) const;
     Point camera_origin() const;
@@ -165,6 +171,7 @@ private:
     bool menu_window = true;
     // The title map is queryable before the first playable transfer.
     bool title_scene = false;
+    bool parallel_title = false;
     std::map<int, int> sys{{1,-1},{2,-1},{3,-1},{4,-1},{5,-1},{6,-1},{14,1},{20,-1},{31,60},{61,-1},{65,255},
                            {95,100},{96,100},{97,100},{98,100}};
     struct Call {
@@ -184,7 +191,9 @@ private:
         bool call_boundary() const { return call || caller_event; }
     };
     struct KeyWait { int destination, mask; };
+    struct TextInput { int destination, max_length; };
     std::optional<KeyWait> key_wait;
+    std::optional<TextInput> text_input;
     uint32_t rng_state = 12345;
     int random_inclusive(int a, int b);
     int input_key = 0;
@@ -310,7 +319,10 @@ private:
                        std::vector<RouteAction>& pending, uint64_t& out_at,
                        size_t* blocked_at = nullptr, bool* player_contact = nullptr);
     void parallel_frame(std::vector<ScriptIssue>& issues, unsigned& budget);
+    bool apply_transfer(const Args& args);
+    std::optional<Args> pending_transfer;
     Title evaluate_title(const Event& event, const Startup& startup);
+    Title evaluate_parallel_title(const Startup& startup);
     std::map<std::pair<std::string, uint32_t>, std::array<int, 10>> locals;
     std::map<int, int> globals;
     std::map<int, std::string> strings;

@@ -246,7 +246,8 @@ class Preview {
             opening.reset();
             return;
         }
-        if (!opening->talking() && !opening->unsupported && !opening->quit_requested) {
+        if (!opening->talking() && !opening->live_title() && !opening->unsupported &&
+            !opening->quit_requested) {
             opening.reset();
             branch.reset();
         }

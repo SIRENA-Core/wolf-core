@@ -2314,6 +2314,53 @@ role)"}}
             require(sav_rejected);
         }
     }
+    // Virtual string file overlay: write, read back and list without touching Data.
+    {
+        World v(data, transfer(data, {-1, 1, 1, 1}));
+        Event vev{0, "test", 1, 2, {Page{}}};
+        v.place.map.events = {vev};
+        auto vrun = [&](std::vector<Command> program) {
+            v.dismiss();
+            v.place.map.events.front().pages.front().commands = std::move(program);
+            v.interact();
+        };
+        vrun({
+            {122,0,{3000002,0},{"name"}},
+            {122,0,{3000002,0x600},{"./Save/hero.txt"}},
+            {122,0,{3000001,0x500},{"./Save/hero.txt"}},
+            {101,0,{}, {R"(\s[1])"}}
+        });
+        require(!v.unsupported && v.message == "name");
+        vrun({{122,0,{3000002,0x700},{"./Save"}}, {101,0,{}, {R"(\s[2])"}}});
+        require(!v.unsupported && v.message.find("hero.txt") != std::string::npos);
+        // Keyboard string input blocks until the host submits text and honours max length.
+        vrun({{122,0,{3000001,0x2003,4}}, {101,0,{}, {R"(\s[1])"}}});
+        require(v.awaiting_text() && v.text_input_max() == 4);
+        require(v.submit_text("heroes"));
+        require(!v.awaiting_text() && v.message == "hero");
+        // User database string addresses share the 10AABBBBCC family with numbers.
+        v.db.user.resize(std::max<size_t>(v.db.user.size(), 90));
+        v.db.user[89].fields = {2000, 1001};
+        v.db.user[89].numbers = {{5}};
+        v.db.user[89].strings = {{"old"}};
+        vrun({{122,0,{1089000000,0},{"dbtext"}}, {122,0,{3000001,0x500},{}}, {101,0,{}, {R"(\s[1])"}}});
+        require(v.db.user[89].strings[0][0] == "dbtext");
+        // Two-argument key control form and faded SE stop are accepted.
+        vrun({{126,0,{0x10000000,130}}, {140,0,{-224,60,0,0}}, {101,0,{}, {"ok"}}});
+        require(!v.unsupported && v.message == "ok");
+        // Forward/backward route commands compile while preserving a valid move.
+        auto scene = v;
+        auto& actor = scene.place.map.events.front();
+        actor.x = 2; actor.y = 2;
+        actor.pages.front().direction = 2;
+        actor.pages.front().commands = {
+            {201,0,{0},{},Route{{},{{29,{3}},{19,{}}}}}, {202,0}, {101,0,{}, {"moved"}}};
+        scene.dismiss();
+        scene.interact();
+        scene.update(500);
+        require(!scene.unsupported);
+    }
+
 }
 int run_save_cli(const std::string& mode, const fs::path& game, const fs::path& save_dir) {
     const fs::path data = game / "Data";

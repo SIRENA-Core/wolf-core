@@ -1,6 +1,6 @@
 # wolf-core Compatibility Matrix
 
-Last updated: 2026-12-20
+Last updated: 2026-12-21
 
 ## Supported Formats & Capabilities
 
@@ -64,3 +64,14 @@ Using the game speed table and live autonomous routes, the updated DATA1 replay 
 - Full native `.sav` snapshot serialization (beyond Format 3 envelope cipher) for direct `Game.exe` ↔ `wolf-core` `.sav` interchange.
 - Advancing the 12-game v2 matrix from title/opening pass to full blind-test gameplay & ≥3 normal endings by closing classified general gaps: in-game opcode `161` (`PreparationTransition`), opcode `270`/`121` variants, WOLF 2.00/2.01 encrypted `.dat` headers (`人鱼沼`, `Misao（旧版）`), and custom non-102 title menus (`Entity`, `SecreTalk`, loose `女子高中生和若隐若现的幽灵`).
 - Real-time wall-clock audio soak for `LiEat` (34.45-min logical-clock soak passed on MuMu) and 2-hour Windows + MuMu x86_64 stability runs; ARM64 real device validation (requires user authorization).
+
+## 2026-12-21 Siquila Collection Startup/Title Batch
+
+Source: `E:\game\rpgmaker\丝绮拉工作室汉化合集` (read-only). 172 top-level zips were screened; 48 WOLF roots from 47 extracted folders (one zip contains two roots; one byte-identical zip was deduplicated). Tested with the native `wolf-probe --startup` and a separate headless title runner that either selects title choice 0 or drives custom/parallel titles with periodic confirm input and submits text for opcode 122 keyboard input.
+
+| Scope | Result | Evidence / limits |
+| --- | --- | --- |
+| Startup/title metadata (`--startup`) | 48/48 roots return rc=0 | 33 native choice titles, 15 custom/parallel/no-`102` titles; all deferred/parallel diagnostics retained in external `wolf-validation/siquila-wolf/probe-results.json` |
+| Enter first map from title | 48/48 roots reach `on_map()` in headless simulation | choice 0 for menu titles; simulated confirm for custom titles; max 2500 frames; external `titleplay-results.json` |
+| Newly exercised engine features | Verified by `wolf-vm-test` / real data parsing | title route codes 19/20, title parallel common events, parallel map transfer handoff, user DB string variable addresses, virtual string files (write/read/list), opcode 122 keyboard text input, CP936/CP932 heuristic decoding, SE stop fade and two-argument key control form |
+| Not claimed | — | Full playthrough/endings, pixel/audio parity, Android device run for this collection, title-map tile/character visual composition on hosts |

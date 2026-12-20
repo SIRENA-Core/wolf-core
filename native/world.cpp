@@ -532,7 +532,110 @@ bool World::start_automatic_event() {
     return true;
 }
 
+bool World::apply_transfer(const Args& a) {
+    // Newer maps can append a sixth field. Only its default is known.
+    const int flags = a.size() >= 5 ? a[4] : 0;
+    if (a.size() < 4 || a.size() > 6 ||
+        (a.size() == 6 && a[5] != 0)) {
+        return false;
+    }
+    int tx = 0, ty = 0, map_id = -1;
+    try {
+        tx = value(a[1]);
+        ty = value(a[2]);
+        if (a[0] == -1)
+            map_id = a[3] == -1 ? place.map_id : value(a[3]);
+    } catch (const std::invalid_argument&) {
+        return false;
+    }
+    if (a[0] != -1) {
+        // For a map event the destination is local to this map. -2
+        // denotes the executing event. This does not reset the camera.
+        const auto id = a[0] == -2 ? event_id : uint32_t(a[0]);
+        auto& events = place.map.events;
+        auto found = std::find_if(events.begin(), events.end(),
+                                  [id](const auto& e){ return e.id == id; });
+        const bool precise = flags == 1;
+        const uint32_t units = precise ? 2 : 1;
+        const auto x = uint32_t(tx), y = uint32_t(ty);
+        if (found == events.end() || (flags && !precise) ||
+            x >= place.map.width*units || y >= place.map.height*units) {
+            return false;
+        }
+        event_motion.erase(id);
+        found->x = x/units;
+        found->y = y/units;
+        if (precise && ((x|y)&1)) {
+            auto state = initial_motion(*found,active_page(*found));
+            state.remainder = {int(x%2),int(y%2)};
+            event_motion.emplace(id,std::move(state));
+        }
+        return true;
+    }
+    if ((flags & ~0x31) != 0) {
+        return false;
+    }
+    const bool precise = (flags & 1) != 0;
+    if (tx < 0 || ty < 0 || map_id < 0) {
+        return false;
+    }
+    const int tile_x = precise ? tx / 2 : tx;
+    const int tile_y = precise ? ty / 2 : ty;
+    auto next = transfer(data, {-1, tile_x, tile_y, map_id});
+    if (precise && (uint32_t(tx) >= next.map.width * 2 || uint32_t(ty) >= next.map.height * 2)) {
+        return false;
+    }
+    if (!on_map() || next.map.tileset != place.map.tileset)
+        set = read_tileset(data, next.map.tileset);
+    if (place.map_id != next.map_id) {
+        // A caller can resume through nested common events and waits
+        // on several maps before its original event page returns.
+        if (!frames.empty() && frames.front().origin_map.empty())
+            frames.front().origin_map = place.name;
+        erased_events.clear();
+        set.overrides.clear();
+    } else if (on_map() && next.map.width == place.map.width &&
+               next.map.height == place.map.height && next.map.layers == place.map.layers &&
+               next.map.tileset == place.map.tileset) {
+        // Opcode 242 edits belong to the current map visit, like
+        // erased events and tile properties. Their authoring page
+        // may already have erased itself before this reposition.
+        next.map.tiles = std::move(place.map.tiles);
+    }
+    place = std::move(next);
+    title_scene = false;
+    holding_black = false;
+    map_tasks.clear();
+    reserved_events.clear();
+    scroll.reset();
+    motion.actions.clear();
+    motion.repeat = false;
+    motion.repeat_steps.clear();
+    motion.repeat_flags = 0;
+    motion.pending_steps.clear();
+    motion.pending_flags = 0;
+    motion.next = 0;
+    motion.end = 0;
+    step_end = 0;
+    motion.remainder = precise ? Point{tx % 2, ty % 2} : Point{};
+    gather_followers();
+    event_motion.clear();
+    // A map transfer clears local effects, but screen colour persists
+    // until the script changes it (often after the next map's setup).
+    const auto tone = effects.screen_tone();
+    effects = {};
+    effects.tone_from = effects.tone_to = tone;
+    effects.now = clock;
+    player = {int(place.x), int(place.y)};
+    // Finish the caller, including any outstanding common-event returns,
+    // before starting the destination's automatic page.
+    automatic_pages.clear();
+    check_automatic = true;
+    return true;
+}
+
 void World::run_commands(unsigned& budget, Parallel* task) {
+    if (text_input) return;
     while (!frames.empty() || (!task && start_automatic_event())) {
         auto& frame = frames.back();
         if (frame.pc == frame.program.size() || !frame.program[frame.pc].opcode) {
@@ -551,8 +654,7 @@ void World::run_commands(unsigned& budget, Parallel* task) {
         }
         const auto& cmd = frame.program[frame.pc];
         if (!budget || frames.size() > 64 || cmd.indent != frame.indent ||
-            (task && (cmd.opcode == 101 || cmd.opcode == 102 ||
-                      (cmd.opcode == 130 && (cmd.args.empty() || cmd.args[0] == -1))))) {
+            (task && (cmd.opcode == 101 || cmd.opcode == 102))) {
             unsupported = cmd.opcode;
             return;
         }
@@ -605,109 +707,19 @@ void World::run_commands(unsigned& budget, Parallel* task) {
             continue;
         }
         if (opcode == 130) {
-            // Newer maps can append a sixth field. Only its default is known.
-            const int flags = cmd.args.size() >= 5 ? cmd.args[4] : 0;
-            if (cmd.args.size() < 4 || cmd.args.size() > 6 ||
-                (cmd.args.size() == 6 && cmd.args[5] != 0)) {
-                unsupported = opcode;
-                return;
-            }
-            int tx = 0, ty = 0, map_id = -1;
-            try {
-                tx = value(cmd.args[1]);
-                ty = value(cmd.args[2]);
-                if (cmd.args[0] == -1)
-                    map_id = cmd.args[3] == -1 ? place.map_id : value(cmd.args[3]);
-            } catch (const std::invalid_argument&) {
-                unsupported = opcode;
-                return;
-            }
-            if (cmd.args[0] != -1) {
-                // For a map event the destination is local to this map. -2
-                // denotes the executing event. This does not reset the camera.
-                const auto id = cmd.args[0] == -2 ? event_id : uint32_t(cmd.args[0]);
-                auto& events = place.map.events;
-                auto found = std::find_if(events.begin(), events.end(),
-                                          [id](const auto& e){ return e.id == id; });
-                const bool precise = flags == 1;
-                const uint32_t units = precise ? 2 : 1;
-                const auto x = uint32_t(tx), y = uint32_t(ty);
-                if (found == events.end() || (flags && !precise) ||
-                    x >= place.map.width*units || y >= place.map.height*units) {
+            if (task && !cmd.args.empty() && cmd.args[0] == -1) {
+                if (cmd.args.size() < 4 || cmd.args.size() > 6 ||
+                    (cmd.args.size() == 6 && cmd.args[5] != 0)) {
                     unsupported = opcode;
                     return;
                 }
-                event_motion.erase(id);
-                found->x = x/units;
-                found->y = y/units;
-                if (precise && ((x|y)&1)) {
-                    auto state = initial_motion(*found,active_page(*found));
-                    state.remainder = {int(x%2),int(y%2)};
-                    event_motion.emplace(id,std::move(state));
-                }
-                continue;
+                pending_transfer = cmd.args;
+                return;
             }
-            if ((flags & ~0x31) != 0) {
+            if (!apply_transfer(cmd.args)) {
                 unsupported = opcode;
                 return;
             }
-            const bool precise = (flags & 1) != 0;
-            if (tx < 0 || ty < 0 || map_id < 0) {
-                unsupported = opcode;
-                return;
-            }
-            const int tile_x = precise ? tx / 2 : tx;
-            const int tile_y = precise ? ty / 2 : ty;
-            auto next = transfer(data, {-1, tile_x, tile_y, map_id});
-            if (precise && (uint32_t(tx) >= next.map.width * 2 || uint32_t(ty) >= next.map.height * 2)) {
-                unsupported = opcode;
-                return;
-            }
-            if (!on_map() || next.map.tileset != place.map.tileset)
-                set = read_tileset(data, next.map.tileset);
-            if (place.map_id != next.map_id) {
-                // A caller can resume through nested common events and waits
-                // on several maps before its original event page returns.
-                if (frames.front().origin_map.empty()) frames.front().origin_map = place.name;
-                erased_events.clear();
-                set.overrides.clear();
-            } else if (on_map() && next.map.width == place.map.width &&
-                       next.map.height == place.map.height && next.map.layers == place.map.layers &&
-                       next.map.tileset == place.map.tileset) {
-                // Opcode 242 edits belong to the current map visit, like
-                // erased events and tile properties. Their authoring page
-                // may already have erased itself before this reposition.
-                next.map.tiles = std::move(place.map.tiles);
-            }
-            place = std::move(next);
-            title_scene = false;
-            holding_black = false;
-            map_tasks.clear();
-            reserved_events.clear();
-            scroll.reset();
-            motion.actions.clear();
-            motion.repeat = false;
-            motion.repeat_steps.clear();
-            motion.repeat_flags = 0;
-            motion.pending_steps.clear();
-            motion.pending_flags = 0;
-            motion.next = 0;
-            motion.end = 0;
-            step_end = 0;
-            motion.remainder = precise ? Point{tx % 2, ty % 2} : Point{};
-            gather_followers();
-            event_motion.clear();
-            // A map transfer clears local effects, but screen colour persists
-            // until the script changes it (often after the next map's setup).
-            const auto tone = effects.screen_tone();
-            effects = {};
-            effects.tone_from = effects.tone_to = tone;
-            effects.now = clock;
-            player = {int(place.x), int(place.y)};
-            // Finish the caller, including any outstanding common-event returns,
-            // before starting the destination's automatic page.
-            automatic_pages.clear();
-            check_automatic = true;
             continue;
         }
         if (!execute(cmd)) {

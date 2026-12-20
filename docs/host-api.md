@@ -19,11 +19,12 @@
 3. **Load Title**:
    - Call `wolf::read_title(data_dir, save_dir)`.
    - Standard `102`-choice titles populate `title.choices` and `title.initial_pictures`. Call `World::update_menu(...)` while idling on the title, then `World::choose_title(title, selected, elapsed, std::move(menu))` when the user confirms.
-   - Custom interactive titles (opcode `123`/`101`/`130` without `102`, e.g. WOLF 3.50+ language-select or custom key-input titles) return `title.choices.empty()` with a non-null `title.continuation`. Copy `*title.continuation` directly into the active opening `World` and drive it with `advance_title(elapsed, key)`.
+   - Custom interactive titles (opcode `123`/`101`/`130` without `102`, e.g. WOLF 3.50+ language-select or custom key-input titles) return `title.choices.empty()` with a non-null `title.continuation`. The same representation covers titles driven by parallel map/common events (`world.live_title()`); copy `*title.continuation` directly into the active opening `World` and drive it with `advance_title(elapsed, key)`. Keep the opening alive while `world.talking() || world.live_title()`.
 4. **Main Loop (60 Hz Logical Clock)**:
    - While in title/opening (`!world.on_map()`): call `world.advance_title(elapsed_frames, key)`.
    - Once `world.on_map()` is true: construct `MapScene` / host scene wrapper, call `world.attach_clock(now_ms)`, and tick via `world.update(now_ms)`.
    - Route directional keys (`2/4/6/8`), confirm (`10`), cancel (`11`), and sub (`12`) through `world.press(key)` when `world.awaiting_key()`, `world.interact()` / `world.cancel_choice()` for messages/choices, `world.step(facing)` when `world.can_walk()`, and `world.feed_key(key)` for parallel `123` polling.
+   - If `world.awaiting_text()` is true (keyboard string input opcode 122), pause input and call `world.submit_text(text)` when the host input dialog confirms; `world.text_input_max()` returns the script's length limit. `waiting()` includes this state and execution resumes after submission.
    - Check `world.quit_requested` to exit cleanly and `world.title_requested` to call `std::move(world).restart_title()` while preserving save slots and counters.
 5. **Diagnostics**:
    - Unsupported opcodes or parameters pause only the failing event/task and populate `world.unsupported`, `world.issue()`, and `world.parallel_issues`. Hosts must surface diagnostics without silently skipping unknown commands.

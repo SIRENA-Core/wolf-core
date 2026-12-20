@@ -67,7 +67,7 @@ MapPayload unpack_map(const fs::path& path) {
 class Reader {
     std::span<const uint8_t> bytes;
     size_t pos = 0;
-    uint32_t budget = 100'000;
+    uint32_t budget = 1'000'000;
     bool extended = false;
 
 public:
@@ -274,13 +274,14 @@ TileSet read_tileset(const fs::path& data, uint32_t index) {
     Reader r(bytes);
     r.take(10);
     const auto version = r.byte();
-    if (version != 209 && version != 210 && version != 211) r.fail("Unsupported tileset version");
+    if (version != 208 && version != 209 && version != 210 && version != 211)
+        r.fail("Unsupported tileset version");
     auto count = r.records(r.word());
     if (index >= count) r.fail("Unknown tileset");
     TileSet selected;
     for (uint32_t i = 0; i < count; ++i) {
         TileSet set;
-        set.slots = version == 209 ? 16 : 32;
+        set.slots = version == 208 ? 8 : version == 209 ? 16 : 32;
         r.text();
         set.base = r.text();
         for (size_t slot = 1; slot < set.slots; ++slot) set.automatic[slot] = r.text();
@@ -521,7 +522,23 @@ Startup read_startup(const fs::path& data, const std::vector<Table>& system) {
     auto bytes = raw_database(asset(data, "BasicData/Game.dat", ".dat"));
     if (bytes.size() < 10) throw std::runtime_error("Truncated game header");
     const bool encoded = bytes.front() != 0;
-    if (encoded) decrypt_legacy_dat(bytes, {0, 3, 9});
+    if (encoded) {
+        auto try_seeds = [&](std::array<size_t,3> seeds) -> std::optional<std::vector<uint8_t>> {
+            auto candidate = bytes;
+            decrypt_legacy_dat(candidate, seeds);
+            if (candidate.size() < 14) return std::nullopt;
+            const auto length = uint32_t(candidate[10]) | (uint32_t(candidate[11]) << 8) |
+                                (uint32_t(candidate[12]) << 16) | (uint32_t(candidate[13]) << 24);
+            if (length < 8 || length > 200 || size_t(length) + 14 > candidate.size()) return std::nullopt;
+            const auto type = candidate[14];
+            if (type != 16 && type != 32 && type != 40 && type != 48) return std::nullopt;
+            return candidate;
+        };
+        auto decoded = try_seeds({0, 8, 6});
+        if (!decoded) decoded = try_seeds({0, 3, 9});
+        if (!decoded) throw std::runtime_error("Unsupported encrypted Game.dat");
+        bytes = std::move(*decoded);
+    }
     Reader r(bytes);
     if (encoded) {
         r.take(10);

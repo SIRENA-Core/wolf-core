@@ -549,7 +549,7 @@ Title World::evaluate_title(const Event& event, const Startup& startup) {
     sys[116] = startup.width;
     sys[117] = startup.height;
     sys[119] = startup.base_scale();
-    const auto* page = active_page(event);
+    const Page* page = active_page(event);
     if (!page || page->trigger != 1) return {};
     title_scene = true;
     sys[13] = 1;
@@ -578,7 +578,16 @@ Title World::evaluate_title(const Event& event, const Startup& startup) {
     // Reuse the map VM's frame stack, comparisons and arithmetic. Stop at the
     // first interactive choice. Deferred operations are reported to the host.
     unsigned budget = 200000, parallel_budget = 500000;
-    while (!frames.empty()) {
+    for (;;) {
+        if (frames.empty()) {
+            const Page* next = active_page(event);
+            if (!next || next->trigger != 1) return {};
+            const size_t index = size_t(next - event.pages.data());
+            if (automatic_pages[event.id] == index) return {};
+            automatic_pages[event.id] = index;
+            page = next;
+            frames.push_back({page->commands, 0, 0});
+        }
         auto& frame = frames.back();
         if (frame.pc == frame.program.size() || !frame.program[frame.pc].opcode) {
             finish_frame();
@@ -653,8 +662,11 @@ Title World::evaluate_title(const Event& event, const Startup& startup) {
         case 170: case 171: case 176: case 179: case 210: case 212: case 213:
         case 221: case 222: case 250: case 251: case 300: case 498: case 499: {
             const auto code = cmd.opcode;
-            if (!execute(cmd))
-                throw std::runtime_error("Unsupported startup expression " + std::to_string(code));
+            if (!execute(cmd)) {
+                std::string detail = "Unsupported startup expression " + std::to_string(code) + " args";
+                for (int arg : cmd.args) detail += " " + std::to_string(arg);
+                throw std::runtime_error(detail);
+            }
             break;
         }
         case 151: case 290:
@@ -694,7 +706,6 @@ Title World::evaluate_title(const Event& event, const Startup& startup) {
         default: title.deferred.push_back(cmd.opcode);
         }
     }
-    return {};
 }
 
 WindowAxis::WindowAxis(int src, int target)
@@ -911,7 +922,7 @@ bool World::title_picture(const Command& cmd) {
     const bool range = (a[0] & 0x1000000) != 0;
     const int zoom_mode = (a[0] >> 20) & 15;
     // Show, Erase and Cancel may carry the relative-position bit (0x10000).
-    const int allowed = 0x371ffff;
+    const int allowed = 0x0771ffff;
     if (action != 1 && (a[0] & ~allowed)) return false;
     if (action == 3) {
         if (a.size() != (range ? 3u : 2u)) return false;
@@ -965,8 +976,12 @@ bool World::title_picture(const Command& cmd) {
         // A position-only move must not restart an in-progress opacity fade.
         constexpr int relative = 1<<16;
         // Origin and display-type bits belong to creation; Move ignores them.
-        if ((a[0] & ~(0x1700000|relative|0xfff0)) != 1 || zoom_mode > 4 ||
-            a.size() < 11 || a.size() > 19 || (zoom_mode == 3 && a.size() != 19) ||
+        const bool extended = (a[0] & 0x04000000) != 0;
+        const size_t max_args = extended ? 25 : 19;
+        if ((a[0] & ~(0x1700000|relative|0xfff0|0x04000000)) != 1 || zoom_mode > 4 ||
+            a.size() < 11 || a.size() > max_args ||
+            (extended && a.size() != 25) ||
+            (zoom_mode == 3 && a.size() != (extended ? 25 : 19)) ||
             (range && a.size() < 15) ||
             a[3] || a[4] || (a.size() >= 12 && a[11])) return false;
         const int blend = (a[0] >> 8) & 15;
@@ -1019,10 +1034,13 @@ bool World::title_picture(const Command& cmd) {
         const int type = (a[0] >> 4) & 15;
         if (startup_pictures.size() >= 256) return false;
         const bool indirect = type == 1 || type == 4;
+        const bool extended = (a[0] & 0x04000000) != 0;
         if (indirect) {
-            if (a.size() < 12 || a.size() > 19 || !string_variable(a[11])) return false;
+            if (a.size() < 12 || a.size() > (extended ? 25 : 19) || !string_variable(a[11]))
+                return false;
         } else if ((type != 0 && type != 2 && type != 3) || cmd.texts.size() != 1 ||
-                   a.size() < 11 || a.size() > 19) return false;
+                   a.size() < 11 || a.size() > (extended ? 25 : 19)) return false;
+        if (extended && (a.size() != 25 || zoom_mode == 3)) return false;
         if (zoom_mode == 3 && a.size() != 19) return false;
         if (a.size() >= 13 && !indirect && a[11]) return false;
         if (a.size() >= 15 && a[14]) return false;
@@ -1161,6 +1179,79 @@ std::optional<ScriptIssue> World::issue() const {
     return ScriptIssue{owner,cmd.source_index.value_or(pc),unsupported,cmd.args};
 }
 
+Title World::evaluate_parallel_title(const Startup& startup) {
+    const auto& system = db.system;
+    config = startup;
+    hero = startup.hero;
+    sys[84] = startup.tile_size == 32 ? 1 : 0;
+    sys[115] = startup.version;
+    sys[116] = startup.width;
+    sys[117] = startup.height;
+    sys[119] = startup.base_scale();
+    title_scene = true;
+    parallel_title = true;
+    sys[13] = 1;
+    Title title;
+    if (system.size() > 10) {
+        const auto& table = system[10];
+        auto image = [&](size_t row, bool animated) -> WindowImage {
+            if (row >= table.strings.size() || table.strings[row].empty()) return {};
+            int frames = 1;
+            if (animated && row < table.numbers.size() && !table.numbers[row].empty())
+                frames = std::clamp(table.numbers[row][0],1,1024);
+            return {table.strings[row][0],frames};
+        };
+        auto pause = image(0,true), frame = image(1,false), cursor = image(2,true);
+        title.window_art = {pause,frame,cursor,
+                            !pause.file.empty() || !frame.file.empty() || !cursor.file.empty()};
+    }
+    const int fog = sys[61];
+    if (fog >= 0 && system.size() > 13 && size_t(fog) < system[13].strings.size() &&
+        !system[13].strings[fog].empty() && system[13].numbers.at(fog).size() >= 3) {
+        const auto& params = system[13].numbers[fog];
+        auto setting = [&](int id) { return sys.contains(id) ? sys.at(id) : params[id-62]; };
+        title.fog = {system[13].strings[fog][0], setting(62), setting(63), setting(64), sys[65]};
+    }
+    unsigned budget = 500000;
+    bool ready = false;
+    for (int frame = 0; frame < 900; ++frame) {
+        parallel_frame(title.parallel_issues, budget);
+        for (auto& cue : sounds) {
+            cue.frame = title.menu_frame;
+            title.sounds.push_back(std::move(cue));
+        }
+        sounds.clear();
+        bool waiting = false, busy = false, active = false;
+        auto inspect = [&](const Parallel& task) {
+            if (task.key_wait) waiting = true;
+            if (!task.stack.empty()) active = true;
+            if (!task.stack.empty() && task.wake <= clock) busy = true;
+        };
+        for (const auto& [id, task] : parallel) inspect(task);
+        for (const auto& [id, task] : map_tasks) inspect(task);
+        if (waiting || (active && !busy && !startup_pictures.empty())) {
+            ready = true;
+            break;
+        }
+        clock += 1000;
+        effects.now = clock;
+        advance_route();
+        flush_pictures();
+        ++title.menu_frame;
+    }
+    if (!ready) return {};
+    title.menu_x = sys[3];
+    title.menu_y = sys[4];
+    title.window = sys[14] != 0;
+    title.initial_pictures = startup_pictures;
+    std::sort(title.initial_pictures.begin(), title.initial_pictures.end(),
+              [](const auto& a, const auto& b) { return a.id < b.id; });
+    parallel_issues = title.parallel_issues;
+    choice_frame = title_frame();
+    title.continuation = std::make_shared<World>(std::move(*this));
+    return title;
+}
+
 void World::advance_title(int elapsed, int key) {
     if (choice_frame < 0 || elapsed < 0 || elapsed > 100000000)
         throw std::invalid_argument("Invalid title time");
@@ -1173,13 +1264,43 @@ void World::advance_title(int elapsed, int key) {
         parallel_frame(parallel_issues, budget);
         input_key = 0;
     };
-    if (!stopped() && !unsupported && !wake && !awaiting_key() &&
-        message.empty() && options.empty() && !frames.empty()) {
+    auto start_next_title_page = [&] {
+        if (!title_scene || parallel_title || !frames.empty()) return false;
+        for (const auto& candidate : place.map.events) {
+            const auto* next = active_page(candidate);
+            if (!next || next->trigger != 1) {
+                automatic_pages.erase(candidate.id);
+                continue;
+            }
+            const size_t index = size_t(next - candidate.pages.data());
+            auto prior = automatic_pages.find(candidate.id);
+            if (prior != automatic_pages.end() && prior->second == index) continue;
+            automatic_pages[candidate.id] = index;
+            event_id = candidate.id;
+            speaker = candidate.name;
+            frames.push_back({next->commands, 0, 0});
+            return true;
+        }
+        return false;
+    };
+    auto wake_title_page = [&] {
+        if (!title_scene || parallel_title) return;
+        start_next_title_page();
+        if (frames.empty()) {
+            pulse_parallel();
+            start_next_title_page();
+        }
+    };
+    wake_title_page();
+    if (!parallel_title && !stopped() && !unsupported && !wake && !awaiting_key() &&
+        !awaiting_text() && message.empty() && options.empty() && !frames.empty()) {
         input_key = key > 0 ? key : 0;
         run_commands(budget);
         input_key = 0;
     }
-    while (!stopped() && !unsupported && (talking() || on_map()) && title_frame() < target) {
+    wake_title_page();
+    while (!stopped() && !unsupported && (talking() || on_map() || parallel_title) &&
+           title_frame() < target) {
         if (!budget) throw std::runtime_error("Title frame limit exceeded");
         --budget;
         const bool showing = !message.empty();
@@ -1200,8 +1321,17 @@ void World::advance_title(int elapsed, int key) {
         } else if (!unsupported && !talking() && (check_automatic || reserved_common || !reserved_events.empty())) {
             run_commands(budget);
         }
+        wake_title_page();
     }
+    wake_title_page();
     if (stopped()) return;
+    if (parallel_title) {
+        if (key > 0) queued_key = key;
+        if (queued_key) pulse_parallel();
+        if (!unsupported && (check_automatic || reserved_common || !reserved_events.empty()))
+            run_commands(budget);
+        return;
+    }
     if (!unsupported && !talking() && on_map() && (queued_key || reserved_common || !reserved_events.empty())) {
         if (queued_key) pulse_parallel();
         if (check_automatic || reserved_common || !reserved_events.empty()) run_commands(budget);
@@ -1223,6 +1353,7 @@ void World::advance_title(int elapsed, int key) {
         if (key == 10) interact();
         if (key == 11) cancel_choice();
     }
+    wake_title_page();
 }
 
 Title read_title(const fs::path& data, const fs::path& saves) {
@@ -1259,13 +1390,20 @@ Title World::load_title() {
     for (const auto& event : map.events) {
         auto title = evaluate_title(event, startup);
         if (title.choices.empty() && !title.continuation) continue;
-        if (!title.choices.empty() && title.initial_pictures.empty())
-            throw std::runtime_error("No title image on " + startup.map);
         title.startup = startup;
         if (!title.initial_pictures.empty() && !title.initial_pictures.front().file.empty() &&
             !title.initial_pictures.front().file.starts_with('<'))
             title.image = picture_asset(title.continuation->data, title.initial_pictures.front().file);
         return title;
+    }
+    auto parallel = evaluate_parallel_title(startup);
+    if (parallel.continuation) {
+        parallel.startup = startup;
+        if (!parallel.initial_pictures.empty() && !parallel.initial_pictures.front().file.empty() &&
+            !parallel.initial_pictures.front().file.starts_with('<'))
+            parallel.image = picture_asset(parallel.continuation->data,
+                                           parallel.initial_pictures.front().file);
+        return parallel;
     }
     throw std::runtime_error("No supported automatic title event on " + startup.map);
 }
