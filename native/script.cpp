@@ -6,6 +6,7 @@
 #include <ctime>
 #include <fstream>
 #include <limits>
+#include <regex>
 #include <set>
 #include <stdexcept>
 
@@ -3040,6 +3041,9 @@ void World::show_message(std::string text) {
         }
     }
     message = expand(std::move(text));
+    // Strip WOLF RPG message-only timing/display control codes (\!, \., \|, \>, \<, \^, \E, \sp[N], \w[N]).
+    static const std::regex msg_controls(R"(\\(?:(?:sp|w)\[[^\]]*\]|[.!|><^E]))");
+    message = std::regex_replace(message, msg_controls, "");
     message_centered = center_text(message);
     // Later parallel writes affect the next message, never an open one.
     message_origin = {sys.at(1),sys.at(2)};

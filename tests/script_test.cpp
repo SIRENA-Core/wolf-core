@@ -1695,6 +1695,19 @@ role)"}}
         require(w.global_number(61) == 0);
     }
 
+    // Message-only WOLF control codes (\!, \., \>, \E, \sp[N]) are stripped from displayed text.
+    {
+        World msg(data,transfer(data,{-1,1,1,1}));
+        msg.player = {1,1};
+        Event ev{1,"msg_ctrl",1,1,{Page{}}};
+        ev.pages.front().commands = {
+            {101,0,{},{R"(\sp[2]hello\.world\n\!why\>\E)"}}};
+        msg.place.map.events = {ev};
+        msg.interact();
+        require(msg.unsupported == 0);
+        require(msg.message == "helloworld\\nwhy");
+    }
+
     // Party graphic special operations: 0x34/0x44 (sync ON/OFF) and 0x74/0x84 (memorize/load).
     {
         World party(data,transfer(data,{-1,1,1,1}));
