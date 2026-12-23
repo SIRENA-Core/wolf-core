@@ -561,14 +561,15 @@ Startup read_startup(const fs::path& data, const std::vector<Table>& system) {
     r.take(8);
     auto count = r.records(r.word());
     auto words = r.take(count * 2);
-    // Older games predate explicit size words. Use the legacy display mode.
+    // Older games predate explicit size words; their logical canvas is 20x15 tiles.
     int width = 0, height = 0;
     if (count >= 18) {
         width = words[32] | (words[33] << 8);
         height = words[34] | (words[35] << 8);
-    } else if (config.size() > 8 && config[8] <= 1) {
-        width = 320 << config[8];
-        height = 240 << config[8];
+    } else if (!config.empty() &&
+               (config[0] == 16 || config[0] == 32 || config[0] == 40 || config[0] == 48)) {
+        width = 20 * config[0];
+        height = 15 * config[0];
     }
     if (!width || !height || width > 8192 || height > 8192) r.fail("Unsupported game resolution");
     const int version = count > 18 ? words[36] | (words[37] << 8) : 0;
