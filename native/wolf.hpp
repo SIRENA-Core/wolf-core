@@ -262,6 +262,11 @@ struct TitlePicture {
         std::array<int,3> from, to;
     };
     std::optional<Tint> tint;
+    struct Blink {
+        int start = 0, duration = 0;
+        std::array<int,3> base{}, delta{};
+    };
+    std::optional<Blink> blink;
     int alpha(int frame) const;
 };
 struct Fog {

@@ -100,6 +100,7 @@ bool World::effect(const Command& cmd) {
         const int p0 = a.size() > 4 ? value(a[4]) : 0;
         const int p1 = a.size() > 5 ? value(a[5]) : 0;
         const int p2 = a.size() > 6 ? value(a[6]) : 0;
+        flush_pictures();
         const int now_frame = title_frame();
         if (kind == 0) { // Picture Flush (signed RGB flash delta -255..255 decaying back to tone)
             if (p0 < -255 || p0 > 255 || p1 < -255 || p1 > 255 || p2 < -255 || p2 > 255) return false;
@@ -132,6 +133,21 @@ bool World::effect(const Command& cmd) {
                         layer.shift.reset();
                         layer.offset_x = p0;
                         layer.offset_y = p1;
+                    }
+                }
+            }
+            return true;
+        }
+        if (kind == 5) { // AutoFlush / blinking cursor highlight
+            if (p0 < -255 || p0 > 255 || p1 < -255 || p1 > 255 || p2 < -255 || p2 > 255) return false;
+            for (auto& layer : startup_pictures) {
+                if (first <= layer.id && layer.id <= last) {
+                    if (duration > 0 && (p0 != 0 || p1 != 0 || p2 != 0)) {
+                        const auto base = layer.blink ? layer.blink->base : layer.tone;
+                        layer.blink = TitlePicture::Blink{now_frame, duration, base, {p0, p1, p2}};
+                    } else if (layer.blink) {
+                        layer.tone = layer.blink->base;
+                        layer.blink.reset();
                     }
                 }
             }

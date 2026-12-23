@@ -1708,6 +1708,30 @@ role)"}}
         require(msg.message == "helloworld\\nwhy");
     }
 
+    // Picture effect op=290 kind=5 (AutoFlush / blink) pulses picture tone and resets on duration=0.
+    {
+        Event blink_boot{1,"blink_boot",0,0,{Page{}}};
+        blink_boot.pages.front().trigger = 1;
+        blink_boot.pages.front().commands = {
+            {102,0,{1},{"go"}}, {401,0,{2}},
+            {150,1,{32,10,0,1,1,1,255,0,0,100,0},{"hi"}},
+            {290,1,{16,0,10,10,0,0,0}},
+            {290,1,{80,10,10,10,100,100,100}},
+            {180,1,{25}},
+            {290,1,{80,0,10,10,0,0,0}},
+            {499,0,{}}};
+        auto bt = World::title_event(blink_boot, system);
+        auto bw = World::choose_title(bt, 0);
+        require(bw.unsupported == 0);
+        bw.advance_title(10);
+        require(!bw.layers().empty() && bw.layers().front().tone[0] == 100);
+        bw.advance_title(20);
+        require(bw.layers().front().tone[0] == 0);
+        bw.advance_title(30);
+        require(!bw.layers().front().blink.has_value());
+        require(bw.layers().front().tone[0] == 0);
+    }
+
     // Party graphic special operations: 0x34/0x44 (sync ON/OFF) and 0x74/0x84 (memorize/load).
     {
         World party(data,transfer(data,{-1,1,1,1}));

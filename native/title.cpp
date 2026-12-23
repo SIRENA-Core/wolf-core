@@ -821,6 +821,14 @@ void World::flush_pictures() {
                 layer.tone[c] = tint.from[c] + (tint.to[c]-tint.from[c])*elapsed/tint.duration;
             if (elapsed == tint.duration) layer.tint.reset();
         }
+        if (layer.blink) {
+            const auto& blink = *layer.blink;
+            const int period = std::max(1, blink.duration);
+            const int elapsed = std::max(0, now - blink.start) % (period * 2);
+            const int phase = elapsed <= period ? elapsed : (period * 2 - elapsed);
+            for (size_t c = 0; c < 3; ++c)
+                layer.tone[c] = std::clamp(blink.base[c] + blink.delta[c] * phase / period, 0, 255);
+        }
         if (layer.shift) {
             const auto& sh = *layer.shift;
             const int elapsed = std::clamp(now - sh.start, 0, sh.duration);
