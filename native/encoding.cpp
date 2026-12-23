@@ -1,10 +1,12 @@
 #include "wolf.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 
 namespace wolf {
 namespace {
 ByteDecoder text_decoder;
+FilenameTranscoder filename_transcoder;
 
 bool valid_utf8(std::span<const std::uint8_t> bytes) {
     for (size_t i = 0; i < bytes.size();) {
@@ -28,10 +30,23 @@ void set_text_decoder(ByteDecoder decoder) {
     text_decoder = std::move(decoder);
 }
 
+void set_filename_transcoder(FilenameTranscoder transcoder) {
+    filename_transcoder = std::move(transcoder);
+}
+
+std::vector<std::string> alternate_filenames(std::string_view utf8) {
+    if (!filename_transcoder) return {};
+    return filename_transcoder(utf8);
+}
+
 std::string decode_text(std::span<const std::uint8_t> bytes) {
+    if (text_decoder) {
+        if (std::all_of(bytes.begin(), bytes.end(), [](std::uint8_t b) { return b < 0x80; }))
+            return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
+        return text_decoder(bytes);
+    }
     if (valid_utf8(bytes))
         return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
-    if (text_decoder) return text_decoder(bytes);
     throw std::runtime_error("Invalid UTF-8");
 }
 } // namespace wolf

@@ -404,6 +404,7 @@ bool World::execute(const Command& cmd) {
         case 123: return read_key(cmd);
         case 126: return control_keys(cmd);
         case 124: return variable_plus(cmd);
+        case 125: return auto_input(cmd);
         case 140: return sound(cmd, db.system);
         case 150: return title_scene || continuous() ? title_picture(cmd) : picture(cmd);
         case 151: return effect(cmd);
@@ -511,9 +512,15 @@ bool World::set_string(const Command& cmd) {
     // Keyboard string input carries an extra format bit (0x2000).
     const uint32_t extra = rhs_kind == 3 ? 0x2000u : 0u;
     if (bits & ~(0x0f1fu | extra)) return false;
-    const int dest_addr = (bits & 0x10) ? value(a[0]) : a[0];
+    const bool indirect_dest = (bits & 0x10) != 0;
+    const int dest_addr = indirect_dest ? value(a[0]) : a[0];
     auto* dest = string_variable(dest_addr);
-    if (!dest) return false;
+    if (!dest) {
+        // In official WOLF RPG, an indirect destination that resolves to a non-address
+        // (e.g. an uninitialized 0 variable) is a silent no-op rather than a script halt.
+        if (indirect_dest && variable(a[0])) return true;
+        return false;
+    }
     const int op = int((bits >> 8) & 0x0f);
     std::string src_val;
     std::string* src_var = nullptr;
@@ -753,6 +760,13 @@ int World::etc_value(int property) const {
 int World::picture_value(int id, int property) const {
     auto it = std::find_if(startup_pictures.begin(), startup_pictures.end(),
                            [id](const auto& p) { return p.id == id; });
+    if (property >= 13 && property <= 20) {
+        if (it == startup_pictures.end()) return -1;
+        if (!it->free_transform) return 0;
+        const size_t corner = size_t(property - 13) / 2;
+        const int axis = (property - 13) % 2;
+        return it->corners[corner][axis];
+    }
     if (property == 9) return it != startup_pictures.end() ? 1 : 0;
     if (it == startup_pictures.end()) {
         if (property >= 0 && property <= 12 && property != 8 && property != 10) return 0;
@@ -780,9 +794,10 @@ bool World::variable_plus(const Command& cmd) {
     const auto position_query = bits >> 16;
     if (bits & 0xeeu) return false;
     if (position_query && (bits & 0xf000) != 0x2000) return false;
-    const int dest_addr = (bits & 0x10) ? value(a[0]) : a[0];
+    const bool indirect_dest = (bits & 0x10) != 0;
+    const int dest_addr = indirect_dest ? value(a[0]) : a[0];
     auto* dest = variable(dest_addr);
-    if (!dest) return false;
+    if (!dest && !(indirect_dest && variable(a[0]))) return false;
     const int op = int((bits >> 8) & 15);
     const int info_type = int((bits >> 12) & 15);
     if (op > 8) return false;
@@ -820,6 +835,7 @@ bool World::variable_plus(const Command& cmd) {
         if (a.size() != 4) return false;
         result = picture_value(value(a[2]), a[3]);
     } else return false;
+    if (!dest) return true;
     int next = *dest;
     if (!assign(next, result, op)) return false;
     *dest = (bits & 1) ? std::clamp(next, -999999, 999999) : next;
@@ -863,6 +879,32 @@ bool World::read_key(const Command& cmd) {
     return true;
 }
 
+bool World::auto_input(const Command& cmd) {
+    const auto& a = cmd.args;
+    if (a.empty() || a.size() > 2 || !cmd.texts.empty()) return false;
+    const uint32_t flags = uint32_t(a[0]);
+    const int type = int((flags >> 24) & 0xff);
+    if (type == 0) {
+        if (a.size() != 1 || (flags & ~0xffu)) return false;
+        auto_basic_next = uint8_t(auto_basic_next | (flags & 0xf7u));
+        return true;
+    }
+    if (type == 0x10) {
+        if (a.size() < 2) return false;
+        const int key = value(a[1]);
+        if (key < 0 || key > 999) return false;
+        if (key == 128 || key == 157 || key == 144) auto_basic_next |= 1;
+        else if (key == 101 || key == 114 || key == 145) auto_basic_next |= 2;
+        else if (key == 146 || key == 142 || key == 154) auto_basic_next |= 4;
+        return true;
+    }
+    if (type == 0x20) {
+        if (a.size() != 1 || (flags & 0xffffffu) > 7) return false;
+        return true;
+    }
+    return false;
+}
+
 bool World::submit_text(std::string text) {
     if (!text_input) return false;
     const auto input = *text_input;
@@ -888,6 +930,10 @@ bool World::submit_text(std::string text) {
     *dest = std::move(text);
     resume();
     return true;
+}
+
+bool World::key_wait_accepts(int key) const {
+    return key_wait && accepts_key(key_wait->mask, key) && key_control[key] < 2;
 }
 
 void World::press(int key) {
@@ -1004,7 +1050,8 @@ bool World::compile_route(const Motion& actor, const Event* event, uint8_t flags
     for (size_t i = first; i < steps.size(); ++i) {
         const auto& step = steps[i];
         int code = step.code;
-        const bool unary = (code >= 29 && code <= 31) || (code >= 44 && code <= 47);
+        const bool keep_direction = code == 20;
+        const bool unary = (code >= 29 && code <= 31) || (code >= 44 && code <= 47) || code == 53;
         const bool binary = code == 21 || code == 28 || code == 54 || code == 55;
         if (step.args.size() != (unary ? 1u : binary ? 2u : 0u)) return false;
         int alternate = -1;
@@ -1013,10 +1060,24 @@ bool World::compile_route(const Motion& actor, const Event* event, uint8_t flags
             code = int(route_rng % (config.directions == 8 ? 8u : 4u));
         } else if (code == 19 || code == 20) {
             code = move_of(code == 19 ? heading : opposite(heading));
-        } else if (code == 54 || code == 17 || code == 18) {
+        } else if (code == 53 || code == 54 || code == 17 || code == 18) {
             if (place.map.width == 0) return false;
-            const auto dest = code != 54 ? player_half()
-                : Point{int(int64_t(value(step.args[0])) * 2), int(int64_t(value(step.args[1])) * 2)};
+            Point dest{};
+            if (code == 53) {
+                const int target_id = value(step.args[0]);
+                if (target_id == -2) {
+                    dest = player_half();
+                } else {
+                    const auto id = target_id == -1 ? event_id : uint32_t(target_id);
+                    const auto found = std::find_if(place.map.events.begin(), place.map.events.end(),
+                                                    [id](const Event& e) { return e.id == id; });
+                    if (found == place.map.events.end()) continue;
+                    dest = event_pose(*found, active_page(*found)).half;
+                }
+            } else {
+                dest = code != 54 ? player_half()
+                    : Point{int(int64_t(value(step.args[0])) * 2), int(int64_t(value(step.args[1])) * 2)};
+            }
             const int sign = code == 18 ? -1 : 1;
             const auto dx = (int64_t(dest.x) - target.x) * sign;
             const auto dy = (int64_t(dest.y) - target.y) * sign;
@@ -1145,7 +1206,6 @@ bool World::compile_route(const Motion& actor, const Event* event, uint8_t flags
         case 46:
             if (arg < 0 || arg >= 65535 || db.system.size() <= 3 ||
                 size_t(arg) >= db.system[3].strings.size() || db.system[3].strings[arg].empty() ||
-                !db.system[3].strings[arg][0].ends_with(".ogg") ||
                 size_t(arg) >= db.system[3].numbers.size() || db.system[3].numbers[arg].size() < 2)
                 return false;
             break;
@@ -1162,8 +1222,8 @@ bool World::compile_route(const Motion& actor, const Event* event, uint8_t flags
         }
         const auto end = at + uint64_t(duration)*1000;
         if (end - start_at > 360000000) return false;
-        pending.push_back({at,end,code,arg,target,address});
-        if (code >= 0 && code <= 7) heading = facing_of(code);
+        pending.push_back({at,end,code,arg,target,address,keep_direction});
+        if (code >= 0 && code <= 7 && !keep_direction) heading = facing_of(code);
         at = end;
     }
     rng_state = route_rng;
@@ -1290,6 +1350,7 @@ bool World::start_route(const Command& cmd) {
     actor->actions = std::move(pending);
     actor->next = 0;
     actor->autonomous = false;
+    actor->from_parallel = executing_parallel;
     actor->repeat = repeat;
     actor->repeat_flags = repeat && !static_repeat ? flags : 0;
     actor->repeat_steps = repeat && !static_repeat
@@ -1306,14 +1367,17 @@ bool World::start_route(const Command& cmd) {
 }
 
 uint64_t World::routes_end() const {
-    uint64_t at = motion.end;
-    if (!motion.pending_steps.empty()) at = std::max(at, clock + 1000);
+    const bool parallel_wait = executing_parallel;
+    uint64_t at = (parallel_wait || !motion.from_parallel) ? motion.end : 0;
+    if ((parallel_wait || !motion.from_parallel) && !motion.pending_steps.empty())
+        at = std::max(at, clock + 1000);
     for (const auto& [index,member] : follower_motion) {
+        if (!parallel_wait && member.route.from_parallel) continue;
         at = std::max(at,member.route.end);
         if (!member.route.pending_steps.empty()) at = std::max(at, clock + 1000);
     }
     for (const auto& [id,state] : event_motion) {
-        if (!state.autonomous) {
+        if (!state.autonomous && (parallel_wait || !state.from_parallel)) {
             at = std::max(at,state.end);
             if (!state.pending_steps.empty()) at = std::max(at, clock + 1000);
         }
@@ -1441,8 +1505,8 @@ void World::advance_actor(Motion& state, Event* event, std::optional<size_t> fol
     while (state.next < state.actions.size()) {
         auto& a = state.actions[state.next];
         if (clock < a.at) break;
-        if (a.code <= 3 && !state.fixed) state.direction = directions[a.code];
-        if (a.code >= 4 && a.code <= 7 && !state.fixed) {
+        if (a.code <= 3 && !state.fixed && !a.keep_direction) state.direction = directions[a.code];
+        if (a.code >= 4 && a.code <= 7 && !state.fixed && !a.keep_direction) {
             // Select the four-direction fallback just once, including when
             // a host update advances past the entire diagonal step.
             if (!a.arg) {
@@ -1667,6 +1731,17 @@ bool World::erase_event(const Command& cmd) {
     if (cmd.args.size() != 2 || !cmd.texts.empty()) return false;
     const int target = value(cmd.args[0]), duration = value(cmd.args[1]);
     if ((target < 0 && target != -2) || duration < 0 || duration > 360000) return false;
+    if (target == -2) {
+        // After a map transfer, the executing event frame still belongs to its
+        // origin map; self-erasure must not delete an unrelated same-ID event on
+        // the destination map.
+        for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
+            if (!it->origin_map.empty()) {
+                if (it->origin_map != place.name) return true;
+                break;
+            }
+        }
+    }
     const auto id = target == -2 ? event_id : uint32_t(target);
     const auto& events = place.map.events;
     auto it = std::find_if(events.begin(),events.end(),[id](const Event& e){ return e.id == id; });
@@ -1787,6 +1862,18 @@ bool World::save_variable(const Command& cmd) {
     return store_slot(key,std::move(slot));
 }
 
+bool World::common_condition_met(const Common& event) {
+    const int address = event.condition_address;
+    int lhs = 0;
+    try {
+        lhs = address >= 1600000 && address < 1600100
+            ? common_values[event.id][address - 1600000] : value(address);
+    } catch (const std::invalid_argument&) {
+        return false;
+    }
+    return compare(lhs, event.condition_value, event.trigger >> 4);
+}
+
 void World::parallel_frame(std::vector<ScriptIssue>& issues, unsigned& budget) {
     for (const auto& event : db.common) {
         const int trigger = event.trigger & 15;
@@ -1794,21 +1881,25 @@ void World::parallel_frame(std::vector<ScriptIssue>& issues, unsigned& budget) {
         if (!budget) throw std::runtime_error("Parallel execution limit exceeded");
         --budget;
         auto& task = parallel[event.id];
-        if (task.failed || task.wake > clock) continue;
-        if (task.stack.empty()) {
-            if (trigger == 2) {
-                const int address = event.condition_address;
-                int lhs;
-                try {
-                    lhs = address >= 1600000 && address < 1600100
-                        ? common_values[event.id][address - 1600000] : value(address);
-                } catch (const std::invalid_argument&) {
-                    issues.push_back({event.id, 0, 0, {address}});
-                    task.failed = true;
-                    continue;
-                }
-                if (!compare(lhs, event.condition_value, event.trigger >> 4)) continue;
+        if (task.failed) continue;
+        if (trigger == 2) {
+            const int address = event.condition_address;
+            int lhs;
+            try {
+                lhs = address >= 1600000 && address < 1600100
+                    ? common_values[event.id][address - 1600000] : value(address);
+            } catch (const std::invalid_argument&) {
+                issues.push_back({event.id, 0, 0, {address}});
+                task.failed = true;
+                continue;
             }
+            if (!compare(lhs, event.condition_value, event.trigger >> 4)) {
+                task = {};
+                continue;
+            }
+        }
+        if (task.wake > clock) continue;
+        if (task.stack.empty()) {
             task.current_event = event_id;
             task.stack.push_back({event.program, 0, 0, Call{event.id}});
         }
@@ -1940,6 +2031,7 @@ bool World::calculate(const Command& cmd) {
     const int operation = flags & ~0x7d;
     if ((flags & 0x24) == 0x24 || (flags & 0x48) == 0x48) return false;
     int* dest = nullptr;
+    bool indirect_invalid = false;
     if (a.size() == 7 && a[0] == 1100000000) {
         // The extended mutable database form names a logical field.
         // Resolve each component separately so an invalid index cannot
@@ -1949,13 +2041,22 @@ bool World::calculate(const Command& cmd) {
         const auto field = size_t(value(a[6]));
         if (table >= db.state.size()) return false;
         dest = db.state[table].numeric_cell(row,field);
-        if (dest && (flags & 16)) dest = variable(*dest);
+        if (dest && (flags & 16)) {
+            dest = variable(*dest);
+            indirect_invalid = !dest;
+        }
     } else {
         // Some legacy single-target commands retain three zero fields.
         if (a.size() == 7 && (a[4] || a[5] || a[6])) return false;
-        dest = variable((flags & 16) ? value(a[0]) : a[0]);
+        if (flags & 16) {
+            if (!variable(a[0])) return false;
+            dest = variable(value(a[0]));
+            indirect_invalid = !dest;
+        } else {
+            dest = variable(a[0]);
+        }
     }
-    if (!dest) return false;
+    if (!dest) return indirect_invalid;
     auto operand_value = [&](int raw, int literal, int indirect) {
         if (flags & literal) return raw;
         const int number = value(raw);
@@ -1970,6 +2071,25 @@ bool World::calculate(const Command& cmd) {
             : 0.0;
         if (deg < 0.0) deg += 3600.0;
         *dest = int(std::lround(deg)) % 3600;
+        if (in_parallel) check_automatic = true;
+        return true;
+    }
+    if ((operation & 0x0f00) == 0x0a00 || (operation & 0x0f00) == 0x0b00) {
+        // WOLF RPG sin/cos: angle is in tenths of a degree (0..3600), result is
+        // scaled by 1000. Optional right-hand arithmetic combines operand and rhs.
+        const int rhs_op = (operation & ~2) >> 12;
+        if ((operation & ~0x7f02) || rhs_op > 6) return false;
+        int angle = operand;
+        if (rhs_op == 6) {
+            angle = random_inclusive(operand, rhs);
+        } else {
+            const int bin = rhs_op == 5 ? 9 : 1 + rhs_op;
+            if (!assign(angle, rhs, bin)) return false;
+        }
+        const double rad = double(angle) * (3.14159265358979323846 / 1800.0);
+        const double trig = ((operation & 0x0f00) == 0x0a00 ? std::sin(rad) : std::cos(rad)) * 1000.0;
+        const int value_out = int(std::lround(trig));
+        *dest = (flags & 1) ? std::clamp(value_out, -999999, 999999) : value_out;
         if (in_parallel) check_automatic = true;
         return true;
     }
@@ -2136,7 +2256,7 @@ bool World::sound(const Command& cmd, const std::vector<Table>& system) {
     cue.channel = SoundChannel(kind);
     const bool effect = cue.channel == SoundChannel::effect;
     cue.seek_ms = value(a[3]);
-    if (cue.seek_ms < 0 || cue.seek_ms > 36000000 || (!effect && cue.seek_ms)) return false;
+    if (cue.seek_ms < 0 || cue.seek_ms > 36000000) return false;
     const auto source = bits >> 24;
     cue.frame = title_frame();
     cue.fade = value(a[1]);
@@ -2202,7 +2322,6 @@ bool World::sound(const Command& cmd, const std::vector<Table>& system) {
     // A silent terrain entry can expand to an empty effect name. This
     // is not a stop-all command and must not occupy an audio channel.
     if (effect && cue.fade && (cue.pan || cue.file.empty())) return false;
-    if (cue.seek_ms && !cue.file.ends_with(".ogg") && !cue.file.ends_with(".mp3")) return false;
     if (effect && source == 2 && cue.file.empty() && !cue.volume && !cue.pitch) return true;
     if (!cue.pitch) cue.pitch = 100;
     if (!cue.volume && (source < 2 || effect)) cue.volume = 100;
@@ -2222,7 +2341,7 @@ bool World::picture(const Command& cmd) {
     const int id = value(a[1]);
     if ((a[0] & 15) == 2 && !(a[0] & ~0x100ffff)) {
         const bool range = (a[0] & 0x1000000) != 0;
-        if (range ? (a.size() != 6 || a[3] || a[4]) : a.size() != 3) return false;
+        if (range ? a.size() != 6 : (a.size() != 3 && a.size() != 4 && a.size() != 5)) return false;
         int first = id, last = range ? value(a[5]) : id;
         if (last < first) std::swap(first, last);
         pictures.erase(pictures.lower_bound(first), pictures.upper_bound(last));
@@ -2445,6 +2564,10 @@ bool World::shop_menu(int result) {
 bool World::call_event(const Command& cmd) {
     const auto& a = cmd.args;
     if (a.size() < 2 || (a[1] & ~0x101f0ff)) return false;
+    size_t call_depth = 0;
+    for (const auto& frame : frames)
+        if (frame.call || frame.caller_event) ++call_depth;
+    if (call_depth >= max_call_depth) return false;
     uint32_t target_id = 0;
     bool has_id = false;
     if (cmd.opcode == 210) {
@@ -2580,6 +2703,39 @@ bool World::formation(const Command& cmd) {
         following = enable;
         return true;
     }
+    if (a == Args{0x34} || a == Args{0x44}) {
+        const bool enable = a[0] == 0x34;
+        if (enable && !party_sync) {
+            const int facing_code = facing == Facing::down ? 2 : facing == Facing::left ? 4
+                                  : facing == Facing::right ? 6 : 8;
+            for (size_t i = 0; i < followers.size(); ++i) {
+                if (followers[i].empty() || follower_motion.contains(i)) continue;
+                const auto cell = i < trail.size() ? trail[i] : player;
+                auto& member = follower_motion[i];
+                member.half = {2*cell.x, 2*cell.y};
+                member.route.direction = facing_code;
+            }
+            trail.clear();
+        }
+        party_sync = enable;
+        return true;
+    }
+    if (a == Args{0x74}) {
+        memorized_hero = hero;
+        memorized_followers = followers;
+        has_memorized_party = true;
+        return true;
+    }
+    if (a == Args{0x84}) {
+        if (has_memorized_party) {
+            hero = memorized_hero;
+            followers = memorized_followers;
+            std::erase_if(follower_motion, [&](const auto& entry) {
+                return entry.first >= followers.size() || followers[entry.first].empty();
+            });
+        }
+        return true;
+    }
     if (a == Args{0x54} || a == Args{0x64}) {
         party_hidden = a[0] == 0x54;
         // The leader can subsequently receive its own opacity via a route.
@@ -2619,7 +2775,7 @@ bool World::formation(const Command& cmd) {
     std::string file;
     if (a.size() == 2 && (a[0] == 2 || a[0] == 1) && cmd.texts.size() == 1) {
         file = expand(cmd.texts.front());
-    } else if (a.size() == 3 && a[0] == 257) {
+    } else if (a.size() == 3 && (a[0] == 257 || a[0] == 258)) {
         auto* source = string_variable(a[2]);
         if (!source) return false;
         file = *source;
@@ -2663,7 +2819,11 @@ bool World::database(const Command& cmd) {
     // Table, row and field selectors can independently use names. The low
     // bits specify a literal string even when only the table has a name.
     const bool literal = a.size() == 4 && (a[3] & ~0x70010) == 2 && !cmd.texts.empty();
-    if (!literal && (a.size() != 5 || (a[3] & ~0x71370))) return false;
+    if (!literal && (a.size() != 5 || (a[3] & ~0x713f3))) return false;
+    // Bit 0 selects an indirect processing variable: the selected variable
+    // holds the address to read from or write to.
+    const int value_address = a.size() >= 5
+        ? ((a[3] & 1) ? value(a[4]) : a[4]) : -1;
     const int family = a[3] & 0x300;
     if (family == 0x300) return false;
     const bool fixed = family != 0, read = (a[3] & 0x1000) != 0;
@@ -2690,17 +2850,18 @@ bool World::database(const Command& cmd) {
     if (read && ((a[1] == -1 && !(a[3] & 0x20000)) ||
                  (a[2] == -1 && !(a[3] & 0x40000)))) {
         const auto length = a[1] == -1 ? t->numbers.size() : t->fields.size();
-        auto* dest = variable(a[4]);
-        return dest && assign(*dest,int(length),op);
+        auto* dest = value_address == 0 ? nullptr : variable(value_address);
+        return value_address == 0 || (dest && assign(*dest,int(length),op));
     }
     // col == -3 queries a row's display name (numeric row) or resolves a row name to its index.
     if (read && a[2] == -3 && !(a[3] & 0x40000)) {
         const bool by_name = (a[3] & 0x20000) && cmd.texts.size() > 2 && !cmd.texts[2].empty();
         if (by_name) {
-            auto* dest = variable(a[4]);
-            return dest && assign(*dest, row >= 0 ? row : -1, op);
+            auto* dest = value_address == 0 ? nullptr : variable(value_address);
+            return value_address == 0 || (dest && assign(*dest, row >= 0 ? row : -1, op));
         }
-        auto* dest = string_variable(a[4]);
+        auto* dest = value_address == 0 ? nullptr : string_variable(value_address);
+        if (value_address == 0) return true;
         if (!dest || row < 0) return false;
         const auto name = db.row_name(*t,row);
         return assign_text(*dest, expand(std::string(name.value_or(""))), op);
@@ -2726,8 +2887,8 @@ bool World::database(const Command& cmd) {
     if (size_t(row) >= t->numbers.size()) {
         // Mutable numeric reads beyond the stored rows use project defaults.
         if (read && !fixed && key < 2000 && t->defaults.size() == t->fields.size()) {
-            auto* dest = variable(a[4]);
-            return dest && assign(*dest, t->defaults[col], op);
+            auto* dest = value_address == 0 ? nullptr : variable(value_address);
+            return value_address == 0 || (dest && assign(*dest, t->defaults[col], op));
         }
         return false;
     }
@@ -2736,7 +2897,8 @@ bool World::database(const Command& cmd) {
         return assign_text(t->strings[row][key-2000],expand(cmd.texts.front()),op);
     }
     if (key >= 2000) {
-        auto* str = string_variable(a[4]);
+        auto* str = value_address == 0 ? nullptr : string_variable(value_address);
+        if (value_address == 0) return true;
         if (!str || size_t(key-2000) >= t->strings[row].size()) return false;
         auto& field = t->strings[row][key-2000];
         return read ? assign_text(*str,field,op) : assign_text(field,*str,op);
@@ -2744,10 +2906,10 @@ bool World::database(const Command& cmd) {
     auto* cell = t->numeric_cell(row,col);
     if (!cell) return false;
     if (read) {
-        auto* dest = variable(a[4]);
-        return dest && assign(*dest, *cell, op);
+        auto* dest = value_address == 0 ? nullptr : variable(value_address);
+        return value_address == 0 || (dest && assign(*dest, *cell, op));
     }
-    return assign(*cell, value(a[4]), op);
+    return assign(*cell, value(value_address), op);
 }
 
 bool World::csv_io(const Command& cmd) {

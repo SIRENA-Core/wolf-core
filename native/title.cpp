@@ -4,15 +4,63 @@
 #include <regex>
 #include <stdexcept>
 #include <vector>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 namespace wolf {
 namespace {
-std::string folded_filename(const fs::path& name) {
-    auto key = utf8(name);
+std::string fold_ascii(std::string key) {
     for (char& c : key)
         if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
     return key;
 }
+
+std::string folded_filename(const fs::path& name) {
+    return fold_ascii(utf8(name));
+}
+
+#ifdef _WIN32
+std::string transcode_filename(const std::string& utf8_name, UINT from_cp, UINT to_cp) {
+    if (utf8_name.empty()) return {};
+    const int wide_len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                                             utf8_name.data(), int(utf8_name.size()), nullptr, 0);
+    if (wide_len <= 0) return {};
+    std::wstring wide(size_t(wide_len), L'\0');
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                            utf8_name.data(), int(utf8_name.size()), wide.data(), wide_len) <= 0)
+        return {};
+    BOOL used_default = FALSE;
+    const int raw_len = WideCharToMultiByte(from_cp, WC_NO_BEST_FIT_CHARS, wide.data(), wide_len,
+                                            nullptr, 0, nullptr, &used_default);
+    if (raw_len <= 0 || used_default) return {};
+    std::string raw(size_t(raw_len), '\0');
+    if (WideCharToMultiByte(from_cp, WC_NO_BEST_FIT_CHARS, wide.data(), wide_len,
+                            raw.data(), raw_len, nullptr, &used_default) <= 0 || used_default)
+        return {};
+    const int out_wlen = MultiByteToWideChar(to_cp, MB_ERR_INVALID_CHARS,
+                                             raw.data(), raw_len, nullptr, 0);
+    if (out_wlen <= 0) return {};
+    std::wstring out_wide(size_t(out_wlen), L'\0');
+    if (MultiByteToWideChar(to_cp, MB_ERR_INVALID_CHARS,
+                            raw.data(), raw_len, out_wide.data(), out_wlen) <= 0)
+        return {};
+    const int out_len = WideCharToMultiByte(CP_UTF8, 0, out_wide.data(), out_wlen,
+                                            nullptr, 0, nullptr, nullptr);
+    if (out_len <= 0) return {};
+    std::string out(size_t(out_len), '\0');
+    if (WideCharToMultiByte(CP_UTF8, 0, out_wide.data(), out_wlen,
+                            out.data(), out_len, nullptr, nullptr) <= 0)
+        return {};
+    return out;
+}
+#endif
 
 bool inside_data(const fs::path& root, const fs::path& path) {
     const auto relative = path.lexically_relative(root);
@@ -31,13 +79,39 @@ fs::path resolve_asset(const fs::path& root, const fs::path& relative) {
     for (const auto& part : relative) {
         auto candidate = parent / part;
         if (!fs::exists(candidate)) {
-            const auto key = folded_filename(part);
-            bool matched = false;
-            for (const auto& entry : fs::directory_iterator(parent)) {
-                if (folded_filename(entry.path().filename()) != key) continue;
-                if (matched) throw std::runtime_error("Ambiguous asset: " + utf8(relative));
-                candidate = entry.path();
-                matched = true;
+            const auto part_utf8 = utf8(part);
+            auto match_key = [&](const std::string& key) -> bool {
+                bool matched = false;
+                for (const auto& entry : fs::directory_iterator(parent)) {
+                    if (folded_filename(entry.path().filename()) != key) continue;
+                    if (matched) throw std::runtime_error("Ambiguous asset: " + utf8(relative));
+                    candidate = entry.path();
+                    matched = true;
+                }
+                return matched;
+            };
+            bool matched = match_key(fold_ascii(part_utf8));
+            // Legacy translated games can decode Shift-JIS kanji filenames under
+            // CP936 heuristics while archive extraction wrote CP932 names (or vice versa).
+            if (!matched && std::any_of(part_utf8.begin(), part_utf8.end(),
+                                        [](unsigned char c) { return c >= 0x80; })) {
+                for (const auto& alt : alternate_filenames(part_utf8)) {
+                    if (!alt.empty() && alt != part_utf8 && match_key(fold_ascii(alt))) {
+                        matched = true;
+                        break;
+                    }
+                }
+#ifdef _WIN32
+                if (!matched) {
+                    for (const auto [from_cp, to_cp] : std::array<std::pair<UINT,UINT>,2>{{{936,932},{932,936}}}) {
+                        const auto alt = transcode_filename(part_utf8, from_cp, to_cp);
+                        if (!alt.empty() && alt != part_utf8 && match_key(fold_ascii(alt))) {
+                            matched = true;
+                            break;
+                        }
+                    }
+                }
+#endif
             }
         }
         parent = fs::canonical(candidate);
@@ -390,6 +464,7 @@ std::vector<Choice> read_choices(const std::vector<Command>& commands, size_t& i
     std::vector<bool> seen(count);
     Choice* branch = nullptr;
     Choice cancel;
+    Choice special;
     for (size_t i = index + 1; i < commands.size(); ++i) {
         const auto& c = commands[i];
         if (c.indent > menu.indent && branch) {
@@ -399,6 +474,12 @@ std::vector<Choice> read_choices(const std::vector<Command>& commands, size_t& i
         if (c.indent != menu.indent) break;
         if (c.opcode == 421) {
             branch = &cancel; // explicit cancel block is not a numbered choice
+            continue;
+        }
+        if (c.opcode == 402 && c.args.size() == 1) {
+            // Special choice branch (Left=100, Right=101, Forced-Stop=102).
+            branch = &special;
+            special.commands.clear();
             continue;
         }
         if (c.opcode == 499 && std::all_of(seen.begin(), seen.end(), [](bool x){ return x; })) {
@@ -503,7 +584,7 @@ void World::resolve_title_branch(Choice& choice, int index) const {
             continue;
         }
         const auto& cmd = frame.program[frame.pc++];
-        if (state.frames.size() > 64) throw std::runtime_error("Excessive title nesting");
+        if (state.frames.size() > max_frames) throw std::runtime_error("Excessive title nesting");
         if (cmd.opcode == 111 || cmd.opcode == 112 || cmd.opcode == 121 || cmd.opcode == 122) {
             if (!state.execute(cmd)) break;
             continue;
@@ -594,7 +675,7 @@ Title World::evaluate_title(const Event& event, const Startup& startup) {
             continue;
         }
         const auto& cmd = frame.program[frame.pc];
-        if (!budget-- || frames.size() > 64 || cmd.indent != frame.indent)
+        if (!budget-- || frames.size() > max_frames || cmd.indent != frame.indent)
             throw std::runtime_error("Invalid title control flow (budget=" + std::to_string(budget) +
                                      ", depth=" + std::to_string(frames.size()) +
                                      ", cmd.indent=" + std::to_string(cmd.indent) +
@@ -1025,13 +1106,13 @@ bool World::title_picture(const Command& cmd) {
         if (change.last < change.first) std::swap(change.first, change.last);
     } else if (action == 2) {
         change.erase = true;
-        if (range ? a.size() != 6 : (a.size() != 3 && a.size() != 4)) return false;
+        if (range ? a.size() != 6 : (a.size() != 3 && a.size() != 4 && a.size() != 5)) return false;
         if (a.size() >= 4) delay = value(a[3]);
         if (range) change.last = value(a[5]);
         if (change.last < change.first) std::swap(change.first, change.last);
     } else if (action == 0 && !range && zoom_mode <= 4) {
         const int type = (a[0] >> 4) & 15;
-        if (startup_pictures.size() >= 256) return false;
+        if (startup_pictures.size() >= 4096) return false;
         const bool indirect = type == 1 || type == 4;
         const bool extended = (a[0] & 0x04000000) != 0;
         if (indirect) {
@@ -1079,6 +1160,15 @@ bool World::title_picture(const Command& cmd) {
             layer.scale_y = existing ? existing->scale_y : 100;
         }
         if (tone) layer.tone = *tone;
+        if (extended) {
+            // Extended Show/Move commands carry the other three corners of a
+            // free-transform picture after the normal fields.
+            layer.free_transform = true;
+            layer.corners = {{{layer.x, layer.y},
+                              {value(a[18]), value(a[19])},
+                              {value(a[20]), value(a[21])},
+                              {value(a[22]), value(a[23])}}};
+        }
         if (layer.blend == 15) layer.blend = existing ? existing->blend : 0; // WodiLib SamePrintType
         layer.linked = (a[0] & 0x2000000) != 0;
         if (layer.linked) {
@@ -1302,6 +1392,19 @@ void World::advance_title(int elapsed, int key) {
            title_frame() < target) {
         if (!budget) throw std::runtime_error("Title frame limit exceeded");
         --budget;
+        int auto_key = 0;
+        if (auto_basic_next) {
+            const uint8_t bits = auto_basic_next;
+            auto_basic_next = 0;
+            if (bits & 1) auto_key = 10;
+            else if (bits & 2) auto_key = 11;
+            else if (bits & 4) auto_key = 12;
+            else if (bits & 16) auto_key = 2;
+            else if (bits & 32) auto_key = 4;
+            else if (bits & 64) auto_key = 6;
+            else if (bits & 128) auto_key = 8;
+            if (auto_key) queued_key = auto_key;
+        }
         const bool showing = !message.empty();
         pulse_parallel();
         const bool interrupted = showing && message.empty();
@@ -1319,6 +1422,21 @@ void World::advance_title(int elapsed, int key) {
             input_key = 0;
         } else if (!unsupported && !talking() && (check_automatic || reserved_common || !reserved_events.empty())) {
             run_commands(budget);
+        }
+        if (auto_key && !stopped() && !unsupported) {
+            if (awaiting_key()) press(auto_key);
+            else if (!message.empty() && auto_key == 10) interact();
+            else if (!options.empty()) {
+                if (auto_key == 2 || auto_key == 8)
+                    selection = (selection + (auto_key == 2 ? 1 : options.size()-1)) % options.size();
+                else if (auto_key == 10) interact();
+                else if (auto_key == 11) cancel_choice();
+            } else if (on_map() && !talking() && can_walk()) {
+                if (auto_key == 2) step(Facing::down);
+                else if (auto_key == 4) step(Facing::left);
+                else if (auto_key == 6) step(Facing::right);
+                else if (auto_key == 8) step(Facing::up);
+            }
         }
         wake_title_page();
     }

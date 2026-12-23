@@ -127,6 +127,7 @@ struct World {
                (!message.empty() || (key_wait && key_control[10] < 2 &&
                                     (key_wait->mask == 0x90 || key_wait->mask == 0xb0)));
     }
+    bool key_wait_accepts(int key) const;
     void press(int key); // WOLF keypad directions, confirm 10, cancel 11, sub 12
     void feed_key(int key); // pulse a key for parallel 123 polling on the next frame
     bool talking() const { return !frames.empty(); }
@@ -198,6 +199,7 @@ private:
     int random_inclusive(int a, int b);
     int input_key = 0;
     int queued_key = 0;
+    uint8_t auto_basic_next = 0;
     bool in_parallel = false;
     bool foreground_busy = false;
     std::optional<uint32_t> reserved_common;
@@ -205,7 +207,9 @@ private:
     std::array<uint8_t,13> key_control{}; // 0 normal, 1 scripted input only, 2 disabled
     bool control_keys(const Command& cmd);
     bool read_key(const Command& cmd);
+    bool auto_input(const Command& cmd);
     bool reserve_event(const Command& cmd);
+    bool common_condition_met(const Common& event);
     std::map<int, std::string> system_strings;
     struct Parallel {
         size_t page = 0;
@@ -246,6 +250,7 @@ private:
         int code, arg;
         Point target;
         int address = -1;
+        bool keep_direction = false;
     };
     struct Motion {
         std::vector<RouteAction> actions;
@@ -253,6 +258,7 @@ private:
         uint64_t end = 0;
         bool repeat = false;
         bool autonomous = false;
+        bool from_parallel = false;
         size_t auto_pc = 0;
         std::vector<Step> repeat_steps;
         uint8_t repeat_flags = 0;
@@ -271,6 +277,10 @@ private:
     struct FollowerMotion { Motion route; Point half; };
     std::map<size_t,FollowerMotion> follower_motion;
     bool following = true;
+    bool party_sync = false;
+    bool has_memorized_party = false;
+    std::string memorized_hero;
+    std::vector<std::string> memorized_followers;
     std::vector<Point> trail; // preceding leader cells, newest first
     static Motion initial_motion(const Event& event, const Page* page);
     std::map<uint32_t,Motion> event_motion;
@@ -327,6 +337,12 @@ private:
     std::map<int, int> globals;
     std::map<int, std::string> strings;
     uint32_t event_id = 0;
+    bool executing_parallel = false;
+    // Official WOLF allows 500 nested common-event call layers. Auxiliary
+    // frames (loops, branches, choices) sit on the same stack, so keep a
+    // larger safety cap for the total frame count.
+    static constexpr size_t max_call_depth = 500;
+    static constexpr size_t max_frames = 4096;
     std::vector<Frame> frames;
     bool sample_quest_preview = false;
     int shop_result = -1;

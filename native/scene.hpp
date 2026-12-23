@@ -6,6 +6,9 @@
 #include <unordered_map>
 
 namespace wolf {
+using Surface = std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)>;
+Surface load_image_surface(const fs::path& path);
+
 class Scene : public MapScene {
     using Texture = std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)>;
     SDL_Renderer* renderer;

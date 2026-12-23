@@ -1,14 +1,105 @@
 #include "scene.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstring>
+#include <fstream>
 #include <stdexcept>
+#include <vector>
+
+#define STBI_ONLY_PNG
+#define STBI_ONLY_JPEG
+#define STBI_ONLY_BMP
+#define STBI_NO_STDIO
+#define STB_IMAGE_IMPLEMENTATION
+#include <stb_image.h>
 
 namespace wolf {
 namespace {
 void check(bool ok) {
     if (!ok) throw std::runtime_error(SDL_GetError());
 }
+
+void validate_image(int w, int h) {
+    if (w <= 0 || h <= 0 || w > 4096 || h > 8192 || int64_t(w) * h > 8 * 1024 * 1024)
+        throw std::runtime_error("Picture exceeds image budget");
+}
+
+// Legacy Japanese editors occasionally emit a redundant tRNS chunk inside
+// RGBA/Gray+Alpha PNGs (color types 4 and 6). Official DxLib/libpng ignores it,
+// while SDL_LoadPNG and stb_image reject it. Strip only that chunk on retry.
+std::vector<stbi_uc> strip_alpha_trns(const std::vector<stbi_uc>& src) {
+    constexpr std::array<stbi_uc, 8> sig{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
+    if (src.size() < 33 || !std::equal(sig.begin(), sig.end(), src.begin())) return {};
+    if (std::memcmp(src.data() + 12, "IHDR", 4) != 0) return {};
+    const stbi_uc color_type = src[25];
+    if (color_type != 4 && color_type != 6) return {};
+    std::vector<stbi_uc> out(src.begin(), src.begin() + 8);
+    bool stripped = false;
+    size_t pos = 8;
+    while (pos + 12 <= src.size()) {
+        const uint32_t len = (uint32_t(src[pos]) << 24) | (uint32_t(src[pos + 1]) << 16) |
+                             (uint32_t(src[pos + 2]) << 8) | uint32_t(src[pos + 3]);
+        const size_t total = size_t(len) + 12;
+        if (total > src.size() - pos) return {};
+        if (std::memcmp(src.data() + pos + 4, "tRNS", 4) == 0) {
+            stripped = true;
+        } else {
+            out.insert(out.end(), src.begin() + ptrdiff_t(pos), src.begin() + ptrdiff_t(pos + total));
+        }
+        pos += total;
+    }
+    return stripped ? out : std::vector<stbi_uc>{};
+}
 } // namespace
+
+Surface load_image_surface(const fs::path& path) {
+    std::array<unsigned char, 4> magic{};
+    {
+        std::ifstream probe(path, std::ios::binary);
+        probe.read(reinterpret_cast<char*>(magic.data()), magic.size());
+    }
+    if (magic[0] == 0x89 && magic[1] == 'P' && magic[2] == 'N' && magic[3] == 'G') {
+        if (auto* png = SDL_LoadPNG(utf8(path).c_str())) {
+            Surface surface(png, SDL_DestroySurface);
+            validate_image(surface->w, surface->h);
+            return surface;
+        }
+    } else if (magic[0] == 'B' && magic[1] == 'M') {
+        if (auto* bmp = SDL_LoadBMP(utf8(path).c_str())) {
+            Surface surface(bmp, SDL_DestroySurface);
+            validate_image(surface->w, surface->h);
+            return surface;
+        }
+    }
+    const auto size = fs::file_size(path);
+    if (!size || size > 32 * 1024 * 1024) throw std::runtime_error("Invalid image size");
+    std::vector<stbi_uc> bytes(static_cast<size_t>(size));
+    std::ifstream input(path, std::ios::binary);
+    if (!input.read(reinterpret_cast<char*>(bytes.data()), std::streamsize(size)))
+        throw std::runtime_error("Invalid image header");
+    int w = 0, h = 0, components = 0;
+    const std::vector<stbi_uc>* active = &bytes;
+    std::vector<stbi_uc> cleaned;
+    if (!stbi_info_from_memory(active->data(), int(active->size()), &w, &h, &components)) {
+        cleaned = strip_alpha_trns(bytes);
+        if (cleaned.empty() || !stbi_info_from_memory(cleaned.data(), int(cleaned.size()), &w, &h, &components))
+            throw std::runtime_error("Invalid image header");
+        active = &cleaned;
+    }
+    validate_image(w, h);
+    std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels(
+        stbi_load_from_memory(active->data(), int(active->size()), &w, &h, &components, 4), stbi_image_free);
+    if (!pixels) throw std::runtime_error("Invalid image data");
+    Surface surface(SDL_CreateSurface(w, h, SDL_PIXELFORMAT_RGBA32), SDL_DestroySurface);
+    check(surface != nullptr);
+    const size_t row_bytes = size_t(w) * 4;
+    for (int y = 0; y < h; ++y) {
+        std::memcpy(static_cast<unsigned char*>(surface->pixels) + size_t(y) * size_t(surface->pitch),
+                    pixels.get() + size_t(y) * row_bytes, row_bytes);
+    }
+    return surface;
+}
 
 Scene::Scene(SDL_Renderer* r, fs::path data, Destination start)
     : MapScene(std::move(data), std::move(start)), renderer(r) {}
@@ -17,9 +108,7 @@ SDL_Texture* Scene::texture(const std::string& name) {
     auto found = textures.find(name);
     if (found != textures.end()) return found->second.get();
     auto file = asset(world.data, name, ".png");
-    std::unique_ptr<SDL_Surface, decltype(&SDL_DestroySurface)> pixels(
-        SDL_LoadPNG(utf8(file).c_str()), SDL_DestroySurface);
-    check(pixels != nullptr);
+    auto pixels = load_image_surface(file);
     Texture t(SDL_CreateTextureFromSurface(renderer, pixels.get()), SDL_DestroyTexture);
     check(t != nullptr);
     check(SDL_SetTextureScaleMode(t.get(), SDL_SCALEMODE_NEAREST));

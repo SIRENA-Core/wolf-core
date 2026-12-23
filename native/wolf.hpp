@@ -18,9 +18,12 @@ using std::uint32_t;
 using std::uint8_t;
 using Args = std::vector<std::int32_t>;
 using ByteDecoder = std::function<std::string(std::span<const std::uint8_t>)>;
+using FilenameTranscoder = std::function<std::vector<std::string>(std::string_view)>;
 
 void set_text_decoder(ByteDecoder decoder);
 std::string decode_text(std::span<const std::uint8_t> bytes);
+void set_filename_transcoder(FilenameTranscoder transcoder);
+std::vector<std::string> alternate_filenames(std::string_view utf8);
 void set_archive_name_decoder(ByteDecoder decoder);
 std::string decode_cp932(std::span<const uint8_t> bytes);
 
@@ -244,6 +247,8 @@ struct TitlePicture {
     int caption_width = 0, caption_height = 0;
     int initial_opacity = 0;
     bool linked = false;
+    bool free_transform = false;
+    std::array<std::array<int, 2>, 4> corners{};
     bool centered = false;
     int font_size = 0;
     int window_width = 0, window_height = 0;

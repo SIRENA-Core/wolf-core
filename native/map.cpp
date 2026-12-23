@@ -578,6 +578,13 @@ Startup read_startup(const fs::path& data, const std::vector<Table>& system) {
     Startup startup{system[0].strings[pos[0]][0], pos[1], pos[2], width, height, version, pos[0],
                     config[0], config[1], config[7], std::move(hero)};
     startup.fonts = std::move(fonts);
+    // Older Game.dat files predate the custom speed table. Game.exe keeps
+    // its normal tile-size-proportional defaults in that case.
+    const int speed_base = std::max(1, int(config[0]) / 16);
+    for (size_t i = 0; i < startup.hero_speeds.size(); ++i) {
+        startup.hero_speeds[i] = speed_base << i;
+        startup.event_speeds[i] = speed_base << i;
+    }
     if (count >= 15) {
         for (size_t i = 0; i < startup.hero_speeds.size(); ++i) {
             const auto offset = 2 + 4*i;

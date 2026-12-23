@@ -300,8 +300,10 @@ bool World::can_move(Point from, Facing dir) const {
     auto to = adjacent(from, dir);
     auto reverse = Facing(10 - int(dir));
     const auto& m = place.map;
+    const auto from_block = blocked(m, set, from);
     return inside(m, from) && can_stand(to) &&
-           !(blocked(m, set, from) & edge(dir)) && !(blocked(m, set, to) & edge(reverse));
+           (!(from_block & edge(dir)) || from_block == 15) &&
+           !(blocked(m, set, to) & edge(reverse));
 }
 
 bool World::route_passable(Point from, Point to, std::optional<Facing> dir, const Event* self,
@@ -311,8 +313,11 @@ bool World::route_passable(Point from, Point to, std::optional<Facing> dir, cons
     if (!inside(map,start) || !inside(map,finish)) return false;
     // Jumps test the landing tile without crossing a particular edge.
     if (!dir && blocked(map,set,finish) == 15) return false;
-    if (dir && start != finish && ((blocked(map,set,start) & edge(*dir)) ||
-        (blocked(map,set,finish) & edge(Facing(10-int(*dir)))))) return false;
+    if (dir && start != finish) {
+        const auto start_block = blocked(map, set, start);
+        const bool leave_blocked = (start_block & edge(*dir)) && !(self == nullptr && start_block == 15);
+        if (leave_blocked || (blocked(map,set,finish) & edge(Facing(10-int(*dir))))) return false;
+    }
     // The sprite interpolates from its old position, but a concurrent route
     // reserves its next cell as each step starts. Actions are time ordered.
     const auto occupied = [at](const Motion& route, Point current) {
@@ -397,7 +402,21 @@ bool World::step(Facing dir) {
         return false;
     }
     // Independent routes retain their endpoint until normal following resumes.
-    if (following) {
+    const Point next = adjacent(player, dir);
+    if (party_sync) {
+        const int dx = (next.x - player.x) * 2;
+        const int dy = (next.y - player.y) * 2;
+        const int facing_code = dir == Facing::down ? 2 : dir == Facing::left ? 4
+                              : dir == Facing::right ? 6 : 8;
+        for (size_t i = 0; i < followers.size(); ++i) {
+            if (followers[i].empty()) continue;
+            auto& member = follower_motion[i];
+            if (member.route.end > clock) continue;
+            member.half.x += dx;
+            member.half.y += dy;
+            member.route.direction = facing_code;
+        }
+    } else if (following) {
         std::erase_if(follower_motion,[&](const auto& entry){
             const auto& route = entry.second.route;
             return !route.repeat && route.end <= clock;
@@ -405,7 +424,7 @@ bool World::step(Facing dir) {
         trail.insert(trail.begin(),player);
         if (trail.size() > followers.size()+1) trail.resize(followers.size()+1);
     }
-    player = adjacent(player, dir);
+    player = next;
     step_end = clock + uint64_t(step_frames()) * 1000;
     return true;
 }
@@ -505,6 +524,18 @@ bool World::start_automatic_event() {
         }
     }
     if (!check_automatic) return false;
+    // Conditional auto-start common events (low nibble == 1) run in the
+    // foreground whenever their condition becomes true.
+    for (const auto& event : db.common) {
+        if ((event.trigger & 15) != 1) continue;
+        if (!common_condition_met(event)) continue;
+        Call call;
+        call.id = event.id;
+        speaker = event.name;
+        frames.push_back({event.program, 0, 0, call});
+        check_automatic = true;
+        return true;
+    }
     // A page runs once per activation. Recheck after its final command as
     // it may have enabled another event without changing maps.
     const Event* next = nullptr;
@@ -555,10 +586,12 @@ bool World::apply_transfer(const Args& a) {
         auto& events = place.map.events;
         auto found = std::find_if(events.begin(), events.end(),
                                   [id](const auto& e){ return e.id == id; });
-        const bool precise = flags == 1;
+        const bool precise = (flags & 1) != 0;
+        const int transition_opt = flags >> 4;
         const uint32_t units = precise ? 2 : 1;
         const auto x = uint32_t(tx), y = uint32_t(ty);
-        if (found == events.end() || (flags && !precise) ||
+        if (found == events.end() || (flags & 0x0e) != 0 ||
+            transition_opt < -1 || transition_opt > 3 ||
             x >= place.map.width*units || y >= place.map.height*units) {
             return false;
         }
@@ -572,7 +605,10 @@ bool World::apply_transfer(const Args& a) {
         }
         return true;
     }
-    if ((flags & ~0x31) != 0) {
+    // Bit 0 selects half-tile precision; upper signed nibble (flags >> 4)
+    // encodes the transfer transition option (-1 = none, 0..3 = standard modes).
+    const int transition_opt = flags >> 4;
+    if ((flags & 0x0e) != 0 || transition_opt < -1 || transition_opt > 3) {
         return false;
     }
     const bool precise = (flags & 1) != 0;
@@ -636,6 +672,12 @@ bool World::apply_transfer(const Args& a) {
 
 void World::run_commands(unsigned& budget, Parallel* task) {
     if (text_input) return;
+    struct ParallelGuard {
+        bool& slot;
+        bool prev;
+        ~ParallelGuard() { slot = prev; }
+    } parallel_guard{executing_parallel, executing_parallel};
+    executing_parallel = task != nullptr;
     while (!frames.empty() || (!task && start_automatic_event())) {
         auto& frame = frames.back();
         if (frame.pc == frame.program.size() || !frame.program[frame.pc].opcode) {
@@ -653,7 +695,15 @@ void World::run_commands(unsigned& budget, Parallel* task) {
             continue;
         }
         const auto& cmd = frame.program[frame.pc];
-        if (!budget || frames.size() > 64 || cmd.indent != frame.indent ||
+        const bool block_opcode = cmd.opcode == 102 || cmd.opcode == 111 ||
+            cmd.opcode == 112 || cmd.opcode == 170 || cmd.opcode == 179 ||
+            cmd.opcode == 401 || cmd.opcode == 402 || cmd.opcode == 420 || cmd.opcode == 421 ||
+            cmd.opcode == 498 || cmd.opcode == 499;
+        // Some older event data leaves ordinary commands at a deeper
+        // indentation after a block closes; Game.exe still executes them.
+        const bool deeper_plain = cmd.indent > frame.indent && !block_opcode;
+        if (!budget || frames.size() > max_frames || cmd.indent < frame.indent ||
+            (cmd.indent > frame.indent && !deeper_plain) ||
             (task && (cmd.opcode == 101 || cmd.opcode == 102))) {
             unsupported = cmd.opcode;
             return;
@@ -819,6 +869,7 @@ void World::interact() {
     auto action_at = [&](Point cell, bool front, bool allow_empty = true) -> const Event* {
         const int x = 2*cell.x + motion.remainder.x, y = 2*cell.y + motion.remainder.y;
         const Event* empty = nullptr;
+        const Event* extended = nullptr;
         for (const auto& event : place.map.events) {
             const auto* page = active_page(event);
             if (!page || page->trigger != 0) continue;
@@ -828,13 +879,17 @@ void World::interact() {
             const int height = (page->route.settings[4] & 0x20) ? 1 : 0;
             if (std::abs(pos.x-x) > page->range_x + int(front) ||
                 y < pos.y - page->range_y - height || y > pos.y + page->range_y + (front ? height : 0)) continue;
-            // Overlapping pages may include decoration with only the end
-            // marker. Prefer a real action at this position, preserving the
-            // first match if all pages are empty.
-            if (!page->commands.empty() &&
-                (page->commands.size() != 1 || page->commands.front().opcode != 0)) return &event;
-            if (!empty) empty = &event;
+            // Keep map order within each group. The extra half-step below
+            // a page is only a fallback when no ordinary action is in reach.
+            if (page->commands.empty() ||
+                (page->commands.size() == 1 && page->commands.front().opcode == 0)) {
+                if (!empty) empty = &event;
+                continue;
+            }
+            if (y <= pos.y + page->range_y) return &event;
+            if (!extended) extended = &event;
         }
+        if (extended) return extended;
         return allow_empty ? empty : nullptr;
     };
     if (auto here = action_at(player,false,false)) return trigger(*here);

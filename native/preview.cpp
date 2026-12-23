@@ -6,11 +6,6 @@
 #include "audio.hpp"
 #include "desktop_data.hpp"
 
-#define STBI_ONLY_JPEG
-#define STBI_NO_STDIO
-#define STB_IMAGE_IMPLEMENTATION
-#include <stb_image.h>
-
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -122,35 +117,7 @@ auto render_caption(TTF_Font* fallback, const std::array<TTF_Font*,4>& fonts,
 }
 
 auto load_title(SDL_Renderer* renderer, const fs::path& path, bool multiply = false) {
-    auto validate = [](int w, int h) {
-        if (w <= 0 || h <= 0 || w > 4096 || h > 8192 || int64_t(w)*h > 8*1024*1024)
-            throw std::runtime_error("Picture exceeds image budget");
-    };
-    std::unique_ptr<stbi_uc,decltype(&stbi_image_free)> pixels(nullptr,stbi_image_free);
-    auto image = [&] {
-        std::array<unsigned char, 4> magic{};
-        {
-            std::ifstream probe(path, std::ios::binary);
-            probe.read(reinterpret_cast<char*>(magic.data()), magic.size());
-        }
-        if (magic[0] == 0x89 && magic[1] == 'P' && magic[2] == 'N' && magic[3] == 'G')
-            return own<SDL_DestroySurface>(SDL_LoadPNG(utf8(path).c_str()));
-        if (magic[0] == 'B' && magic[1] == 'M')
-            return own<SDL_DestroySurface>(SDL_LoadBMP(utf8(path).c_str()));
-        const auto size = fs::file_size(path);
-        if (!size || size > 32*1024*1024) throw std::runtime_error("Invalid JPEG size");
-        std::vector<stbi_uc> bytes(static_cast<size_t>(size));
-        std::ifstream input(path,std::ios::binary);
-        int w, h, components;
-        if (!input.read(reinterpret_cast<char*>(bytes.data()),std::streamsize(size)) ||
-            !stbi_info_from_memory(bytes.data(),int(size),&w,&h,&components))
-            throw std::runtime_error("Invalid JPEG header");
-        validate(w,h);
-        pixels.reset(stbi_load_from_memory(bytes.data(),int(size),&w,&h,&components,4));
-        if (!pixels) throw std::runtime_error("Invalid JPEG data");
-        return own<SDL_DestroySurface>(SDL_CreateSurfaceFrom(w,h,SDL_PIXELFORMAT_RGBA32,pixels.get(),w*4));
-    }();
-    validate(image->w,image->h);
+    auto image = load_image_surface(path);
     if (multiply) {
         image = own<SDL_DestroySurface>(SDL_ConvertSurface(image.get(),SDL_PIXELFORMAT_RGBA32));
         check(SDL_PremultiplySurfaceAlpha(image.get(),false));
@@ -182,8 +149,15 @@ class Preview {
     size_t title_sound = 0;
     size_t selected = title.selection, position = 0;
     std::string hover;
+    std::string input_buffer;
+    bool text_input_active = false;
     bool title_redraw = false;
     bool exploring() const { return scene && position >= branch->messages.size(); }
+    World* text_target() {
+        if (opening && !opening->unsupported && opening->awaiting_text()) return &*opening;
+        if (exploring() && !scene->world.unsupported && scene->world.awaiting_text()) return &scene->world;
+        return nullptr;
+    }
 
     void color(SDL_Color c) {
         check(SDL_SetRenderDrawColor(renderer, c.r, c.g, c.b, c.a));
@@ -543,7 +517,10 @@ public:
                 text(718, 193, "未支持指令 " + std::to_string(issue->opcode) + "  /  " +
                      std::to_string(issue->common_id) + " #" + std::to_string(issue->pc), gold, normal.get());
             } else if (!opening->message.empty()) text(718, 193, opening->message, ink, normal.get(), 276);
-            else if (opening->awaiting_key()) text(718, 193, "等待按键", muted, normal.get());
+            else if (opening->awaiting_text()) {
+                text(718, 193, "输入文字 (Enter 确认)", mint, normal.get());
+                text(718, 224, input_buffer + "_", ink, normal.get(), 276);
+            } else if (opening->awaiting_key()) text(718, 193, "等待按键", muted, normal.get());
             for (size_t i = 0; i < opening->options.size(); ++i)
                 button(menu_button(i),opening->options[i].label,i == opening->selection);
         } else if (!branch) {
@@ -671,9 +648,28 @@ public:
                 }
                 throw std::runtime_error("Cannot move in any direction");
             }
-            if (frame % 30 == 0 && (vm->awaiting_key() || !vm->message.empty())) {
-                key(SDLK_Z);
-                ++confirmed;
+            if (frame % 30 == 0) {
+                if (vm->awaiting_text()) {
+                    if (opening) { opening->submit_text("Aki"); advance_opening(); }
+                    else if (scene) { scene->world.submit_text("Aki"); play_sounds(); }
+                    ++confirmed;
+                } else if (!vm->options.empty() || !vm->message.empty() ||
+                           (vm->awaiting_key() && vm->accepts_auto_confirm())) {
+                    key(SDLK_Z);
+                    ++confirmed;
+                } else if (vm->awaiting_key()) {
+                    // Non-auto-confirm waits are usually menus or prompts.
+                    // Cancel them instead of confirming repeatedly (which can
+                    // recurse into the same menu, e.g. a save/load screen).
+                    if (vm->key_wait_accepts(11)) key(SDLK_X);
+                    else if (vm->key_wait_accepts(10)) key(SDLK_Z);
+                    else if (vm->key_wait_accepts(8)) key(SDLK_UP);
+                    else if (vm->key_wait_accepts(2)) key(SDLK_DOWN);
+                    else if (vm->key_wait_accepts(4)) key(SDLK_LEFT);
+                    else if (vm->key_wait_accepts(6)) key(SDLK_RIGHT);
+                    else if (vm->key_wait_accepts(12)) key(SDLK_LSHIFT);
+                    ++confirmed;
+                }
             }
         }
         throw std::runtime_error("Did not reach free movement");
@@ -790,7 +786,42 @@ public:
             return 16;
         return int(240 - now % 240);
     }
+    void sync_text_input(SDL_Window* window) {
+        const bool want = text_target() != nullptr;
+        if (want == text_input_active) return;
+        text_input_active = want;
+        if (want) {
+            input_buffer.clear();
+            SDL_StartTextInput(window);
+        } else {
+            SDL_StopTextInput(window);
+        }
+    }
+    bool text_input(const char* chunk) {
+        if (!chunk || !*chunk || !text_target()) return false;
+        input_buffer += chunk;
+        return true;
+    }
     bool key(SDL_Keycode k) {
+        if (auto* target = text_target()) {
+            if (k == SDLK_BACKSPACE) {
+                while (!input_buffer.empty()) {
+                    const unsigned char last = uint8_t(input_buffer.back());
+                    input_buffer.pop_back();
+                    if ((last & 0xc0) != 0x80) break;
+                }
+                return true;
+            }
+            if (k == SDLK_RETURN || k == SDLK_KP_ENTER) {
+                std::string value = input_buffer;
+                input_buffer.clear();
+                target->submit_text(std::move(value));
+                if (opening) advance_opening(0);
+                else play_sounds();
+                return !(opening && opening->quit_requested);
+            }
+            return true;
+        }
         if ((opening && !opening->unsupported) || (exploring() && scene->world.awaiting_key())) {
             int code = 0;
             if (k == SDLK_UP || k == SDLK_W) code = 8;
@@ -1316,6 +1347,7 @@ void run(const fs::path& game, bool test, bool quest, bool startup, int choice, 
     bool redraw = true;
     while (running) {
         preview.tick(SDL_GetTicks(), true);
+        preview.sync_text_input(window.get());
         redraw |= preview.animated();
         if (preview.quit_requested()) break;
         if (redraw) {
@@ -1330,8 +1362,11 @@ void run(const fs::path& game, bool test, bool quest, bool startup, int choice, 
         preview.tick(SDL_GetTicks()); // a key can arrive after a long idle wait
         do {
             if (event.type == SDL_EVENT_QUIT) running = false;
-            else if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
+            else if (event.type == SDL_EVENT_TEXT_INPUT) {
+                redraw |= preview.text_input(event.text.text);
+            } else if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
                 running = preview.key(event.key.key);
+                preview.sync_text_input(window.get());
                 redraw = true;
             } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_LEFT) {
                 running = preview.mouse({event.button.x, event.button.y}, true,

@@ -1038,6 +1038,23 @@ role)"}}
     require(!w.unsupported && w.message == "3");
     run({{176,0}});
     require(w.unsupported == 176);
+    // Common-event recursion is legal up to the official 500 call layers.
+    // The old 64-frame guard misreported the next command (such as 171) as
+    // unsupported when a recursive menu nested beyond it.
+    w.db.common.push_back({86,"recurse",0,0,-1,{
+        {121,0,{count,1,0,256}},
+        {111,0,{1,count,100,4}}, {401,0,{1}}, {210,1,{500086,0}}, {499,0}, {172,0}
+    }});
+    run({{121,0,{count,0,0,0}}, {210,0,{500086,0}}, {101,0,{},{"deep"}}});
+    require(!w.unsupported && w.message == "deep");
+    w.db.common.back().program[1] = {111,0,{1,count,600,4}};
+    run({{121,0,{count,0,0,0}}, {210,0,{500086,0}}, {101,0,{},{"too deep"}}});
+    require(w.unsupported == 210);
+    // A non-auto-confirm key wait (menu input) must expose which keys it accepts
+    // so hosts can cancel instead of repeatedly confirming and recursing.
+    run({{123,0,{count,0xb1}}});
+    require(w.awaiting_key() && !w.accepts_auto_confirm() &&
+            w.key_wait_accepts(11) && w.key_wait_accepts(10) && !w.key_wait_accepts(1));
     run({{213, 0, {}, {"missing"}}});
     require(w.unsupported == 213);
     run({{212, 0, {}, {"forever"}}, {213, 0, {}, {"forever"}}});
@@ -1404,6 +1421,328 @@ role)"}}
         flight.interact();
         require(flight.message == "still here");
     }
+
+    // The extra half-step below a front-facing event must not steal an
+    // interaction from a later event occupying the target cell.
+    {
+        World overlap(data,transfer(data,{-1,1,1,1}));
+        overlap.player = {4,4};
+        overlap.facing = Facing::left;
+        Page extended;
+        extended.route.settings[4] = 0x20;
+        extended.range_y = 1;
+        extended.commands = {{101,0,{},{"extended"}}};
+        Page direct;
+        direct.commands = {{101,0,{},{"direct"}}};
+        overlap.place.map.events = {{1,"upper",3,3,{extended}}, {2,"target",3,4,{direct}}};
+        overlap.interact();
+        require(overlap.message == "direct");
+        overlap.interact();
+        overlap.place.map.events.pop_back();
+        overlap.interact();
+        require(overlap.message == "extended");
+    }
+
+    // Legacy text decoder must take precedence over accidental UTF-8 validity
+    // on non-ASCII bytes (e.g. GBK 0xC5 0xAE "女" also forms UTF-8 U+016E "Ů").
+    {
+        const std::array<uint8_t, 2> gbk_nv{0xc5, 0xae};
+        set_text_decoder({});
+        require(decode_text(gbk_nv) == "\xc5\xae");
+        set_text_decoder([](std::span<const uint8_t> raw) -> std::string {
+            if (raw.size() == 2 && raw[0] == 0xc5 && raw[1] == 0xae) return "\xe5\xa5\xb3";
+            return {};
+        });
+        require(decode_text(gbk_nv) == "\xe5\xa5\xb3");
+        const std::array<uint8_t, 3> ascii{'A', 'k', 'i'};
+        require(decode_text(ascii) == "Aki");
+        set_text_decoder({});
+    }
+
+    // Indirect destination writes (bits & 0x10) that resolve to a non-address
+    // (such as uninitialized 0) are silent no-ops in WOLF RPG instead of halting,
+    // while direct invalid destinations still report unsupported.
+    {
+        World ind(data,transfer(data,{-1,1,1,1}));
+        ind.player = {3,7};
+        Event ev{1,"indirect",3,7,{Page{}}};
+        ev.pages.front().commands = {
+            {124,0,{2900006,0x1010,-2,0}}, // value(2900006)==0 -> no-op
+            {124,0,{2900006,0x1000,-2,1}}, // direct write hero Y -> 2900006
+            {121,0,{2900007,5,0,0x14}},    // indirect dest value(2900007)==0 -> no-op
+            {121,0,{2000006,2900006,0,0}}, // copy spare var 2900006 -> normal var 6
+            {101,0,{},{R"(\v[6])"}}};
+        ind.place.map.events = {ev};
+        ind.interact();
+        require(ind.unsupported == 0);
+        require(ind.message == "7");
+        ind.dismiss();
+        Event bad{2,"bad_direct",3,7,{Page{}}};
+        bad.pages.front().commands = {{124,0,{42,0x1000,-2,0}}};
+        ind.place.map.events = {bad};
+        ind.interact();
+        require(ind.unsupported == 124);
+    }
+
+    // Transfer opcode 130 with flags=-16 (transition=-1, no transition) must succeed
+    // for both map events and player transfers.
+    {
+        World tr(data,transfer(data,{-1,1,1,1}));
+        Event ev{1,"notrans",1,1,{Page{}}};
+        ev.pages.front().commands = {{130,0,{1,4,5,-1,-16}}};
+        tr.place.map.events = {ev};
+        tr.interact();
+        require(tr.unsupported == 0);
+        require(tr.place.map.events.front().x == 4 && tr.place.map.events.front().y == 5);
+        Event pv{2,"player_notrans",1,1,{Page{}}};
+        pv.pages.front().commands = {{130,0,{-1,2,3,-1,-16}}};
+        tr.place.map.events = {pv};
+        tr.interact();
+        require(tr.unsupported == 0);
+        require(tr.player == Point{2,3});
+    }
+
+    // Cross-map self-erasure (173 -2) must not delete an unrelated same-ID event
+    // on the destination map.
+    {
+        World cm(data,transfer(data,{-1,1,1,1}));
+        const int dest_id = 2;
+        Event ev{3,"origin_intro",1,1,{Page{}}};
+        ev.pages.front().commands = {
+            {130,0,{-1,5,5,dest_id,0}},
+            {173,0,{-2,0}}};
+        cm.place.map.events = {ev};
+        cm.interact();
+        require(cm.unsupported == 0);
+        require(cm.place.map_id == dest_id);
+        require(!cm.erased(3));
+    }
+
+    // Opcode 121 sin/cos (0xA00/0xB00): angle in tenths of a degree, result * 1000.
+    {
+        World trig(data,transfer(data,{-1,1,1,1}));
+        Event ev{1,"trig",1,1,{Page{}}};
+        ev.pages.front().commands = {
+            {121,0,{2000010,900,0,0x0a04}}, // sin(90.0 deg) * 1000 = 1000
+            {121,0,{2000011,600,0,0x0b04}}, // cos(60.0 deg) * 1000 = 500
+            {101,0,{},{R"(\v[10],\v[11])"}}};
+        trig.place.map.events = {ev};
+        trig.interact();
+        require(trig.unsupported == 0);
+        require(trig.message == "1000,500");
+    }
+
+    // Conditional auto-start common event (trigger & 15 == 1) fires when its
+    // condition becomes true and stops once it clears the condition.
+    {
+        World ce_auto(data,transfer(data,{-1,1,1,1}));
+        Common c;
+        c.id = 999;
+        c.name = "auto_menu";
+        c.trigger = 0x21; // == (2<<4) | auto-start (1)
+        c.condition_address = 2000050;
+        c.condition_value = 1;
+        c.program = {
+            {121,0,{2000050,0,0,4}},
+            {121,0,{2000051,42,0,4}}};
+        ce_auto.db.common.push_back(std::move(c));
+        Event trigger_ev{1,"set_flag",1,1,{Page{}}};
+        trigger_ev.pages.front().commands = {{121,0,{2000050,1,0,4}}};
+        ce_auto.place.map.events = {trigger_ev};
+        ce_auto.interact();
+        require(ce_auto.unsupported == 0);
+        require(ce_auto.global_number(50) == 0);
+        require(ce_auto.global_number(51) == 42);
+    }
+
+    // Route step 53 (ApproachEvent) moves one step toward the target event.
+    {
+        World app(data,transfer(data,{-1,1,1,1}));
+        app.place.map.width = 10;
+        app.place.map.height = 10;
+        app.place.map.tiles.assign(size_t(app.place.map.layers) * 100, 0);
+        app.set.flags.assign(64, 0);
+        app.player = {2,2};
+        Event target_ev{12,"goal",5,2,{Page{}}};
+        Event mover{1,"mover",2,2,{Page{}}};
+        Command mv{201,0,{-2}};
+        mv.route = Route{{3,3,3,0,0,2},{{53,{12}},{53,{12}}}};
+        mover.pages.front().commands = {mv};
+        app.place.map.events = {mover, target_ev};
+        app.interact();
+        app.update(2000);
+        require(app.unsupported == 0);
+        require(app.player.x == 3 && app.player.y == 2);
+    }
+
+    // Route step 20 (step backward) moves opposite to current facing without
+    // changing facing, so consecutive 20() steps retreat continuously.
+    {
+        World back(data,transfer(data,{-1,1,1,1}));
+        back.place.map.width = 10;
+        back.place.map.height = 10;
+        back.place.map.tiles.assign(size_t(back.place.map.layers) * 100, 0);
+        back.set.flags.assign(64, 0);
+        back.player = {5,4};
+        back.facing = Facing::up;
+        Event mover{1,"retreat",5,4,{Page{}}};
+        Command mv{201,0,{-2}};
+        mv.route = Route{{3,3,3,0,0,2},{{11,{}},{20,{}},{20,{}},{20,{}},{20,{}}}};
+        mover.pages.front().commands = {mv};
+        back.place.map.events = {mover};
+        back.interact();
+        back.update(4000);
+        require(back.unsupported == 0);
+        require(back.player.x == 5 && back.player.y == 6);
+        require(back.facing == Facing::up);
+    }
+
+    // Choice block containing special branch opcode 402 (e.g. Forced-Stop=102)
+    // parses all numbered branches cleanly without throwing.
+    {
+        World ch(data,transfer(data,{-1,1,1,1}));
+        ch.player = {1,1};
+        Event ev{1,"special_choice",1,1,{Page{}}};
+        ev.pages.front().commands = {
+            {102,0,{0x412},{"dodge","stay"}},
+            {401,0,{2}},
+            {121,1,{2000050,1,0,4}},
+            {401,0,{3}},
+            {121,1,{2000050,2,0,4}},
+            {402,0,{102}},
+            {121,1,{2000050,9,0,4}},
+            {499,0,{}}};
+        ch.place.map.events = {ev};
+        ch.interact();
+        require(ch.unsupported == 0);
+        require(ch.options.size() == 2);
+        ch.selection = 1; // select second choice ("stay")
+        ch.interact(); // confirm
+        require(ch.unsupported == 0);
+        require(ch.global_number(50) == 2);
+    }
+
+    // A parallel event's blocked route must not stall a foreground event's op=202 wait.
+    {
+        Event boot{1,"boot",0,0,{Page{}}};
+        boot.pages.front().trigger = 1;
+        boot.pages.front().commands = {
+            {102,0,{1},{"go"}}, {401,0,{2}}, {499,0,{}}};
+        auto par_title = World::title_event(boot, system);
+        auto par = World::choose_title(par_title, 0);
+        par.place.name = "test.mps";
+        par.place.map.width = 6;
+        par.place.map.height = 6;
+        par.place.map.layers = 1;
+        par.place.map.tiles.assign(36, 0);
+        par.set.flags.assign(64, 0);
+        par.set.flags[1] = 15; // solid wall tile
+        par.place.map.tiles[2 * 6 + 1] = 1; // wall at (1,2)
+        par.player = {4,4};
+        Event blocker{3,"par_mover",2,2,{Page{}}};
+        blocker.pages.front().trigger = 2; // parallel
+        Command pmv{201,0,{-1}};
+        pmv.route = Route{{3,3,3,0,0,0},{{1,{}},{1,{}},{1,{}}}}; // move left into wall at (1,2)
+        blocker.pages.front().commands = {pmv};
+        Event fg{4,"fg_wait",4,4,{Page{}}};
+        fg.pages.front().commands = {
+            {202,0,{}},
+            {121,0,{2000050,77,0,4}}};
+        par.place.map.events = {blocker, fg};
+        par.advance_title(2);
+        par.interact();
+        par.advance_title(10);
+        require(par.unsupported == 0);
+        require(!par.talking());
+        require(par.global_number(50) == 77);
+    }
+
+    // A conditional parallel common event (trigger & 15 == 2) must stop when
+    // its start condition becomes false while waiting mid-execution.
+    {
+        Event par_boot{1,"par_boot",0,0,{Page{}}};
+        par_boot.pages.front().trigger = 1;
+        par_boot.pages.front().commands = {
+            {102,0,{1},{"go"}}, {401,0,{2}},
+            {121,1,{2000060,1,0,4}},
+            {499,0,{}}};
+        Common timer_ce;
+        timer_ce.id = 0;
+        timer_ce.name = "countdown";
+        timer_ce.trigger = 34; // (2 << 4) | 2 => equal, conditional parallel
+        timer_ce.condition_address = 2000060;
+        timer_ce.condition_value = 1;
+        timer_ce.program = {
+            {180,0,{5}},
+            {121,0,{2000061,99,0,4}}};
+        auto t = World::title_event(par_boot, system, {timer_ce});
+        auto w = World::choose_title(t, 0);
+        w.place.name = "test.mps";
+        w.place.map.width = 4;
+        w.place.map.height = 4;
+        w.place.map.layers = 1;
+        w.place.map.tiles.assign(16, 0);
+        w.set.flags.assign(64, 0);
+        w.player = {1,1};
+        Event cancel_ev{2,"cancel",1,1,{Page{}}};
+        cancel_ev.pages.front().commands = {{121,0,{2000060,2,0,4}}};
+        w.place.map.events = {cancel_ev};
+        w.advance_title(2); // starts timer_ce, enters op=180 wait(5)
+        w.interact(); // sets g60 = 2, invalidating timer_ce condition
+        w.advance_title(20); // well past wait(5)
+        require(w.unsupported == 0);
+        require(w.parallel_issues.empty());
+        require(w.global_number(61) == 0);
+    }
+
+    // Party graphic special operations: 0x34/0x44 (sync ON/OFF) and 0x74/0x84 (memorize/load).
+    {
+        World party(data,transfer(data,{-1,1,1,1}));
+        party.place.map.width = 10;
+        party.place.map.height = 10;
+        party.place.map.tiles.assign(size_t(party.place.map.layers) * 100, 0);
+        party.set.flags.assign(64, 0);
+        party.player = {3,3};
+        party.hero = "CharaChip/hero.png";
+        Event ev{1,"party_ops",3,3,{Page{}}};
+        ev.pages.front().commands = {
+            {270,0,{1,2},{"CharaChip/ghost.png"}},
+            {270,0,{0x74}},
+            {270,0,{0x34}},
+            {270,0,{2,1},{"CharaChip/other.png"}},
+            {270,0,{0x84}}};
+        party.place.map.events = {ev};
+        party.interact();
+        require(party.unsupported == 0);
+        require(party.hero == "CharaChip/hero.png");
+        require(party.followers.size() == 1 && party.followers[0] == "CharaChip/ghost.png");
+        require(party.step(Facing::right));
+        const auto pos = party.routed_follower(0);
+        require(pos.has_value() && pos->half.x == 8 && pos->half.y == 6);
+        Event off{2,"sync_off",4,3,{Page{}}};
+        off.pages.front().commands = {{270,0,{0,2}}, {270,0,{0x44}}};
+        party.place.map.events = {off};
+        party.interact();
+        require(party.unsupported == 0);
+        require(party.followers.empty());
+    }
+
+#ifdef _WIN32
+    // Cross-encoding asset fallback: a Shift-JIS kanji file extracted under CP932
+    // (凜.png, SJIS 0xE9 0xDF) must still resolve when a CP936 heuristic decoded
+    // the same bytes as 辏.png.
+    {
+        const auto tmp = fs::temp_directory_path() / "wolf-asset-transcode-test";
+        std::error_code ec;
+        fs::remove_all(tmp, ec);
+        fs::create_directories(tmp / "CharaChip");
+        const auto real_path = tmp / "CharaChip" / fs::path(std::u8string(u8"凜.png"));
+        { std::ofstream out(real_path, std::ios::binary); out << "png"; }
+        const auto resolved = asset(tmp, "CharaChip/\xe8\xbe\x8f.png", ".png");
+        require(fs::equivalent(resolved, real_path));
+        fs::remove_all(tmp, ec);
+    }
+#endif
 
     // Position event query (124 0x12000) prefers active events (including range_x/range_y)
     // and falls back to inactive non-erased events; map events using cself outside a common
