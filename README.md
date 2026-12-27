@@ -22,36 +22,11 @@
 
 ## 架构概览
 
-```mermaid
-flowchart TB
-    subgraph Hosts["上层宿主与工具 (Hosts & Tools)"]
-        direction LR
-        Preview["wolf-preview\nWindows SDL3 桌面预览器"]
-        Android["Tyranor-Next-WOLF\nAndroid JNI / TYN 模块"]
-        CLI["wolf-probe / wolf-vm-test\n无头探针与自动化回归"]
-    end
-
-    subgraph API["公共 C++20 宿主接口 (Public Headers)"]
-        direction LR
-        H1["wolf.hpp\n封包 · 数据加载 · 标题 · 存档"]
-        H2["world.hpp\n事件 VM · 输入 · 逻辑时钟"]
-        H3["map_scene.hpp\n镜头 · 瓦片/角色合成 · 滤镜"]
-        H4["audio.hpp\nPCM 解码 · 纯 C++ MIDI 合成"]
-    end
-
-    subgraph Core["wolf_core 静态库 (Zero Platform UI Dependency)"]
-        direction LR
-        Archive["封包与数据解析\nData.wolf (DX v3–v5 / v8)\n散装 Data / Database / MPS"]
-        VM["事件解释器\n地图/公共事件 · 并行任务\n变量/字符串 · 战斗与菜单"]
-        Scene["地图与表现层\n自动瓦片 · 碰撞与寻路\n图片/文本排版 · 窗口九宫格"]
-        Save["隔离存档\n实验性 .wcs 槽位\nFormat 3 .sav 信封编解码"]
-    end
-
-    Preview --> API
-    Android --> API
-    CLI --> API
-    API --> Core
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-light.svg">
+  <img alt="wolf-core 架构图" src="docs/assets/architecture-light.svg" width="100%">
+</picture>
 
 ## 构建产物一览
 

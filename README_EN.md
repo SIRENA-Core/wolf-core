@@ -22,36 +22,11 @@
 
 ## Architecture
 
-```mermaid
-flowchart TB
-    subgraph Hosts["Hosts & Tooling"]
-        direction LR
-        Preview["wolf-preview\nWindows SDL3 Desktop Player"]
-        Android["Tyranor-Next-WOLF\nAndroid JNI / TYN Module"]
-        CLI["wolf-probe / wolf-vm-test\nHeadless Inspector & VM Tests"]
-    end
-
-    subgraph API["Public C++20 Host API (Headers)"]
-        direction LR
-        H1["wolf.hpp\nArchive · Loaders · Title · Save"]
-        H2["world.hpp\nEvent VM · Input · Logical Clock"]
-        H3["map_scene.hpp\nCamera · Tiles/Sprites · Effects"]
-        H4["audio.hpp\nPCM Decode · Pure-C++ MIDI Synth"]
-    end
-
-    subgraph Core["wolf_core Static Library (Zero Platform UI Dependency)"]
-        direction LR
-        Archive["Archive & Data Parsing\nData.wolf (DX v3–v5 / v8)\nLoose Data / Database / MPS"]
-        VM["Event Interpreter\nMap & Common Events · Parallel\nVariables/Strings · Battle & Menu"]
-        Scene["Map & Presentation\nAutotiles · Collision & Routing\nPictures/Text Runs · 9-Slice UI"]
-        Save["Isolated Saves\nExperimental .wcs Slots\nFormat 3 .sav Envelope Codec"]
-    end
-
-    Preview --> API
-    Android --> API
-    CLI --> API
-    API --> Core
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-light.svg">
+  <img alt="wolf-core Architecture" src="docs/assets/architecture-light.svg" width="100%">
+</picture>
 
 ## Build Targets
 

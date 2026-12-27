@@ -22,36 +22,11 @@
 
 ## アーキテクチャ概要
 
-```mermaid
-flowchart TB
-    subgraph Hosts["上位ホスト・ツール (Hosts & Tools)"]
-        direction LR
-        Preview["wolf-preview\nWindows SDL3 デスクトッププレビューア"]
-        Android["Tyranor-Next-WOLF\nAndroid JNI / TYN モジュール"]
-        CLI["wolf-probe / wolf-vm-test\nヘッドレス解析・回帰テスト"]
-    end
-
-    subgraph API["公開 C++20 ホスト API (Headers)"]
-        direction LR
-        H1["wolf.hpp\nアーカイブ · データ読込 · タイトル · セーブ"]
-        H2["world.hpp\nイベント VM · 入力 · 論理クロック"]
-        H3["map_scene.hpp\nカメラ · タイル/キャラ合成 · エフェクト"]
-        H4["audio.hpp\nPCM デコード · 純 C++ MIDI 合成"]
-    end
-
-    subgraph Core["wolf_core 静的ライブラリ (UI 非依存)"]
-        direction LR
-        Archive["アーカイブ・データ解析\nData.wolf (DX v3–v5 / v8)\n展開済み Data / Database / MPS"]
-        VM["イベントインタプリタ\nマップ/コモンイベント · 並列実行\n変数/文字列 · 戦闘とメニュー"]
-        Scene["マップ・表現層\nオートタイル · 当たり判定/経路\nピクチャ/文字制御 · 9スライス UI"]
-        Save["分離セーブ管理\n実験的 .wcs スロット\nFormat 3 .sav エンベロープ"]
-    end
-
-    Preview --> API
-    Android --> API
-    CLI --> API
-    API --> Core
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-light.svg">
+  <img alt="wolf-core アーキテクチャ図" src="docs/assets/architecture-light.svg" width="100%">
+</picture>
 
 ## ビルドターゲット
 
