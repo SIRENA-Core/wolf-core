@@ -1,6 +1,6 @@
 # wolf-core Host Integration API
 
-`wolf-core` is a standalone C++20 WOLF RPG compatible runtime library. Hosts (such as the Desktop SDL player `wolf-preview` and the Android TYN module `wolf-runtime-android`) link against the static library `wolf_core` and provide platform image decoding, surface presentation, audio playback, input mapping, and an isolated private save directory.
+`wolf-core` is a standalone C++20 WOLF RPG compatible runtime library. Hosts (such as the Desktop SDL player `wolf-preview` and the Android TYN module `Tyranor-Next-WOLF`) link against the static library `wolf_core` and provide platform image decoding, surface presentation, audio playback, input mapping, and an isolated private save directory.
 
 ## Public Headers
 
@@ -48,7 +48,7 @@ Runtime system variables update from the logical clock: `Sys28` is elapsed frame
 
 ## Tyranor Next (TYN) Android Module Protocol (Protocol 1)
 
-`wolf-runtime-android` (`com.tyranor.runtime.wolf/.LaunchActivity`) receives:
+`Tyranor-Next-WOLF` (`com.tyranor.runtime.wolf/.LaunchActivity`) receives:
 
 - `com.tyranor.runtime.extra.PROTOCOL_VERSION` (int, `1`)
 - `com.tyranor.runtime.extra.FOLDER_PATH` (absolute path to game folder containing `Data/` or `Data.wolf`)

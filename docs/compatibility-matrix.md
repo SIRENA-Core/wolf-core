@@ -67,7 +67,7 @@ Using the game speed table and live autonomous routes, the updated DATA1 replay 
 
 ## 2026-12-21 Siquila Collection Startup/Title Batch
 
-Source: `E:\game\rpgmaker\丝绮拉工作室汉化合集` (read-only). 172 top-level zips were screened; 48 WOLF roots from 47 extracted folders (one zip contains two roots; one byte-identical zip was deduplicated). Tested with the native `wolf-probe --startup` and a separate headless title runner that either selects title choice 0 or drives custom/parallel titles with periodic confirm input and submits text for opcode 122 keyboard input.
+Source: `丝绮拉工作室汉化合集` (read-only). 172 top-level zips were screened; 48 WOLF roots from 47 extracted folders (one zip contains two roots; one byte-identical zip was deduplicated). Tested with the native `wolf-probe --startup` and a separate headless title runner that either selects title choice 0 or drives custom/parallel titles with periodic confirm input and submits text for opcode 122 keyboard input.
 
 | Scope | Result | Evidence / limits |
 | --- | --- | --- |

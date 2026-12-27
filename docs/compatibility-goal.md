@@ -7,7 +7,7 @@
 ## 可直接粘贴的长期 /goal
 
 ~~~text
-/goal 持续开发 E:\game\rpgmaker\wolf-core 和 wolf-runtime-android，交付可独立运行并可接入 TYN 的通用 C++20 WOLF RPG 兼容引擎。以同版本官方 Game.exe 为基准实现从启动、标题、事件、地图、渲染、音频、输入、战斗、存读档到结局的完整运行链路。直接读取用户提供的原始游戏数据，禁止单游戏特判、替代菜单、修改游戏或跳过未实现事件。遵循 wolf-core/docs/compatibility-goal.md，按最早可复现差异逐项补测试、实现、对照、回归。依次完成 v1 三样本验收、v2 跨版本盲测与存档互通、v3 双平台发布候选和可复现的兼容性报告。每轮继续推进能独立完成的工作，未测、失败和跳过均不得计为通过。仅在全部里程碑实测达标后完成此目标，外部发布另行授权。
+/goal 持续开发 wolf-core 和 Tyranor-Next-WOLF，交付可独立运行并可接入 TYN 的通用 C++20 WOLF RPG 兼容引擎。以同版本官方 Game.exe 为基准实现从启动、标题、事件、地图、渲染、音频、输入、战斗、存读档到结局的完整运行链路。直接读取用户提供的原始游戏数据，禁止单游戏特判、替代菜单、修改游戏或跳过未实现事件。遵循 wolf-core/docs/compatibility-goal.md，按最早可复现差异逐项补测试、实现、对照、回归。依次完成 v1 三样本验收、v2 跨版本盲测与存档互通、v3 双平台发布候选和可复现的兼容性报告。每轮继续推进能独立完成的工作，未测、失败和跳过均不得计为通过。仅在全部里程碑实测达标后完成此目标，外部发布另行授权。
 ~~~
 
 ## 长期验收边界
@@ -20,7 +20,7 @@
 
 ## v1 具体目标
 
-在 E:\game\rpgmaker 下持续开发独立的 C++20 wolf-core 和薄宿主 wolf-runtime-android，交付一个能通过 Tyranor Next 在 MuMu 上直接运行用户提供的 WOLF RPG 游戏的通用兼容引擎。以同版本官方 Game.exe 为行为基准，追求画面、时序、音频和操作 100% 一致。按 wolf-core/docs/compatibility-goal.md 的范围和验收矩阵逐项实现、实测、修复、回归。至少覆盖 WOLF 2.10 封包《狂父》汉化 v2.01、WOLF 3.739 官方散装样例和一个独立作者的第三款游戏。前两款完成规定流程，第三款在冻结代码后盲测并通过。任何游戏都不得依赖专用代码、改包、替代菜单、预录画面、跳过事件或调试作弊。每轮从第一个可复现差异入手，保留证据并继续推进。只有全部验收项通过且没有未解释的差异才能宣布 v1 完成，不将有限样本外推为全版本全游戏兼容。
+持续开发独立的 C++20 wolf-core 和薄宿主 Tyranor-Next-WOLF，交付一个能通过 Tyranor Next 在 MuMu 上直接运行用户提供的 WOLF RPG 游戏的通用兼容引擎。以同版本官方 Game.exe 为行为基准，追求画面、时序、音频和操作 100% 一致。按 wolf-core/docs/compatibility-goal.md 的范围和验收矩阵逐项实现、实测、修复、回归。至少覆盖 WOLF 2.10 封包《狂父》汉化 v2.01、WOLF 3.739 官方散装样例和一个独立作者的第三款游戏。前两款完成规定流程，第三款在冻结代码后盲测并通过。任何游戏都不得依赖专用代码、改包、替代菜单、预录画面、跳过事件或调试作弊。每轮从第一个可复现差异入手，保留证据并继续推进。只有全部验收项通过且没有未解释的差异才能宣布 v1 完成，不将有限样本外推为全版本全游戏兼容。
 
 ## 工作边界
 
@@ -204,7 +204,7 @@
 - 2.10 的 25、38、40 号并行任务在已测路线上不再报告失败。脚步声事件先查询地形，移动时按数据库播放短音效。文件名、音量和频率都为空或零的音效不入队，音效频率为零时按默认值处理，仍待逐项听音对照。原 SDL 测试预期漏掉了脚本的 500 号图片。对照事件和设备日志，地图 1、2 无该灯光，地图 3 有，进入 86 消失，回 3 恢复。增加并行错误断言及图层检查。第 2100 帧有 99000 号头像，文字坐标 (10,432)，字号 20。
 - 3.739 的 63 号公共事件能绘制 19500 号窗口。124 号公共事件下标 20 的 250 已确认访问表 5 的第 16 号记录、第 0 列，实际只有 0 到 15 号记录，表 5 没有关联标记。保留诊断，待用同版本原程序核对越界语义。样例回放只容许这一项已知错误。
 - 对照 [WOLF 系统变量说明](https://silversecond.com/WolfRPGEditor/Help/06systemvalue.html) 的 Sys1、2、8、12、35，沿用上节所列版本的 WodiLib EventCommandCode、PictureDrawType 和 wolf-rs native_media.rs 核对循环、混合与旋转单位。对白显示时保存位置，后续并行写入只影响下一句。Android 使用脚本位置，桌面 SDL 仍有侧栏预览。
-- Windows MSVC Release，核心 9a19a25 加本地改动，wolf-preview.exe SHA-256 为 276CA511EB0A498C9704647F2A6EA991010C523B626704745CBE2206AA639EFD。34 项 unittest、wolf-vm-test、官方样例 SDL 调试冒烟与 2.10 标题冒烟通过。Android 固定帧回放与快照属于宿主测试工具，见同级 wolf-runtime-android 的 tests/tas/README.md 和 docs/android-validation.md。
+- Windows MSVC Release，核心 9a19a25 加本地改动，wolf-preview.exe SHA-256 为 276CA511EB0A498C9704647F2A6EA991010C523B626704745CBE2206AA639EFD。34 项 unittest、wolf-vm-test、官方样例 SDL 调试冒烟与 2.10 标题冒烟通过。Android 固定帧回放与快照属于宿主测试工具，见同级 Tyranor-Next-WOLF 的 tests/tas/README.md 和 docs/android-validation.md。
 
 ## 2026-12-15 儿童房连续调查
 
@@ -238,7 +238,7 @@
 - `op=270`（パーティ画像）补齐 `0x34`/`0x44`（同步开关）与 `0x74`/`0x84`（队伍图像记忆/读取）；`op=102` 的 `read_choices()` 支持特殊分岐 `op=402`（如 `102` 強制中断）。
 - `op=201` 行动路线补齐指令 `53`（靠近事件）、强制路线移入实心格后允许向可通行邻格脱出、指令 `20`（一歩後退）保留朝向（`keep_direction`），以及 `Motion::from_parallel` 避免并行事件受阻路线阻塞前景 `op=202`。
 
-`wolf-preview --choice-test=0,play` 在 `WolfSample`、`MadFather201`、`人鱼沼`、`Misao 旧版`、`Misao 新版` 5 个样本均返回 `rc=0`。Android 端 MuMu 全流程实测记录见 `wolf-runtime-android/docs/android-validation.md`。
+`wolf-preview --choice-test=0,play` 在 `WolfSample`、`MadFather201`、`人鱼沼`、`Misao 旧版`、`Misao 新版` 5 个样本均返回 `rc=0`。Android 端 MuMu 全流程实测记录见 `Tyranor-Next-WOLF/docs/android-validation.md`。
 
 ## 2026-12-24 队员坐标、半格接触与长图集
 

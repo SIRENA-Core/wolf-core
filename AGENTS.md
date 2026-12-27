@@ -9,7 +9,7 @@
 - native/archive.cpp、encoding.cpp、map.cpp 负责封包、编码、地图和数据库。读取不可信数据时检查大小、计数、偏移、溢出与路径边界。不同格式按版本或结构分派。
 - native/world.cpp、script.cpp、title.cpp、effects.cpp、map_scene.cpp 负责状态、事件、画面与时序。标题、地图、公共事件应共享解释器和逻辑时钟。音频、绘制和输入语义放在核心，禁止核心依赖 JNI、Android、TYN 或桌面窗口。
 - native/preview.cpp、scene.cpp、audio.cpp 是 SDL 桌面宿主。native/probe.cpp 是只读诊断入口。tests/ 保存合成夹具和回归。Python 解析器可用于交叉验证，不作为游戏运行依赖。
-- 兄弟仓库 wolf-runtime-android 负责 Android 宿主与 TYN 协议。通过 CMake 使用本仓库，避免复制实现。修改接口后核对桌面和 JNI 调用方。
+- 兄弟仓库 Tyranor-Next-WOLF 负责 Android 宿主与 TYN 协议。通过 Git 子模块锁定本仓库的提交并由 CMake 引用，避免复制实现。修改接口后核对桌面和 JNI 调用方。
 
 ## 通用性与还原
 
