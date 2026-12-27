@@ -252,8 +252,9 @@ struct TitlePicture {
     bool centered = false;
     int font_size = 0;
     int window_width = 0, window_height = 0;
+    bool simple_window = false;
     bool empty_shape() const {
-        return file.starts_with('<') && (!window_width || !window_height);
+        return (simple_window || file.starts_with('<')) && (!window_width || !window_height);
     }
     bool outline = false;
     std::array<int,3> tone{100,100,100};
@@ -285,6 +286,8 @@ struct Startup {
     // Standard display modes. Pro projects can override this multiplier.
     int base_scale() const { return width == 320 && height == 240 ? 2 : 1; }
     std::array<int,7> event_speeds{};
+    bool legacy_page_switch_erase = false;
+    int move_directions = 4;
 };
 Startup read_startup(const fs::path& data, const std::vector<Table>& system);
 enum class SoundChannel { music, ambience, effect };

@@ -578,7 +578,9 @@ Startup read_startup(const fs::path& data, const std::vector<Table>& system) {
         r.fail("Unsupported game sprite geometry");
     Startup startup{system[0].strings[pos[0]][0], pos[1], pos[2], width, height, version, pos[0],
                     config[0], config[1], config[7], std::move(hero)};
+    startup.move_directions = config[2] == 8 ? 8 : 4;
     startup.fonts = std::move(fonts);
+    startup.legacy_page_switch_erase = count <= 18;
     // Older Game.dat files predate the custom speed table. Game.exe keeps
     // its normal tile-size-proportional defaults in that case.
     const int speed_base = std::max(1, int(config[0]) / 16);

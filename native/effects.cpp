@@ -95,8 +95,10 @@ bool World::effect(const Command& cmd) {
         const int kind = (a[0] >> 4) & 15;
         const int duration = value(a[1]);
         const int first = value(a[2]);
-        const int last = a.size() >= 4 ? value(a[3]) : first;
-        if (duration < 0 || duration > 360000 || last < first) return false;
+        int last = a.size() >= 4 ? value(a[3]) : first;
+        // Single-picture op=290 commands often leave the range-end argument at 0.
+        if (last == 0 && first > 0) last = first;
+        if (duration < 0 || duration > 360000) return false;
         const int p0 = a.size() > 4 ? value(a[4]) : 0;
         const int p1 = a.size() > 5 ? value(a[5]) : 0;
         const int p2 = a.size() > 6 ? value(a[6]) : 0;
@@ -179,9 +181,9 @@ bool World::effect(const Command& cmd) {
     const int64_t target = id == -1 ? int64_t(event_id) : id;
     if (id >= 0 && std::none_of(place.map.events.begin(),place.map.events.end(),
         [target](const Event& event) { return event.id == target; })) return false;
-    if (a[0] == 1) {
-        // Additive character flash gains can exceed one full copy of the
-        // source sprite. Keep the gain until blending, including during decay.
+    if (a[0] == 1 || a[0] == 33) {
+        // Additive character flash (0x01) and auto-flash/blink (0x21) gains can
+        // exceed one full copy of the source sprite. Keep the gain until blending.
         if (x < 0 || x > 300 || y < 0 || y > 300 || z < 0 || z > 300) return false;
         effects.tint = {x, y, z};
         effects.flashing = target;

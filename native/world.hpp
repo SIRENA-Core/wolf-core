@@ -89,6 +89,7 @@ struct World {
     bool can_move(Point from, Facing dir) const;
     bool can_stand(Point p, bool include_events = true) const;
     bool step(Facing dir);
+    bool step_diagonal(Facing horizontal, Facing vertical);
     int step_frames() const;
     bool player_moving() const;
     struct ActorPose {
@@ -114,6 +115,7 @@ struct World {
     bool above_tiles = false;
     bool party_hidden = false;
     void arrive(Point from);
+    void arrive_half(Point from_half);
     void interact();
     void dismiss();
     void update(uint64_t milliseconds);
@@ -130,6 +132,10 @@ struct World {
     bool key_wait_accepts(int key) const;
     void press(int key); // WOLF keypad directions, confirm 10, cancel 11, sub 12
     void feed_key(int key); // pulse a key for parallel 123 polling on the next frame
+    // Logical game pixels. Button bits are left=1, right=2, middle=4.
+    void set_pointer(int x, int y, int buttons);
+    bool uses_pointer() const { return pointer_query_frame >= title_frame() - 1; }
+    void set_held_keys(uint16_t mask); // bitmask of simultaneously held WOLF keys (1 << key)
     bool talking() const { return !frames.empty(); }
     bool shopping() const { return shop_result >= 0; }
     int global_number(int index) const;
@@ -199,6 +205,11 @@ private:
     int random_inclusive(int a, int b);
     int input_key = 0;
     int queued_key = 0;
+    uint16_t held_keys = 0;
+    int pointer_query_frame = -2;
+    int pointer_frame = -1;
+    int pending_buttons = 0, pointer_buttons = 0, pressed_buttons = 0;
+    bool pointer_over(const TitlePicture& picture) const;
     uint8_t auto_basic_next = 0;
     bool in_parallel = false;
     bool foreground_busy = false;
@@ -236,6 +247,12 @@ private:
         bool airborne = false;
     };
     std::map<uint32_t,ErasedEvent> erased_events;
+    bool legacy_page_switch_erase() const {
+        return config.legacy_page_switch_erase || (config.version > 0 && config.version < 323);
+    }
+    std::optional<uint64_t> legacy_page_tick;
+    std::vector<size_t> legacy_page_indices; // by map event order, not sparse ID
+    void capture_legacy_pages();
     bool erase_event(const Command& cmd);
     void run_parallel(Parallel& task, uint32_t owner, std::vector<ScriptIssue>& issues,
                       unsigned& budget);
@@ -281,7 +298,7 @@ private:
     bool has_memorized_party = false;
     std::string memorized_hero;
     std::vector<std::string> memorized_followers;
-    std::vector<Point> trail; // preceding leader cells, newest first
+    std::vector<Point> trail; // preceding leader positions in half-tile units, newest first
     static Motion initial_motion(const Event& event, const Page* page);
     std::map<uint32_t,Motion> event_motion;
     struct Transition { int kind = -1, options = 0; } transition;
@@ -296,7 +313,9 @@ private:
     int route_pattern(const Motion& state, int fallback) const;
     int route_height(const Motion& state) const;
     bool solid_actor(const Event& event, const Page& page) const;
-    void touch_event(Point target, std::optional<Point> from);
+    bool half_stride(Facing dir) const;
+    bool can_half_step(Point from, Facing dir) const;
+    void touch_event(Point target, std::optional<Point> from_half);
     bool route_passable(Point from, Point to, std::optional<Facing> dir, const Event* self,
                         uint64_t at, bool* player_contact = nullptr) const;
     const Page* select_page(const Event& e, const std::array<int,10>* staged) const;
@@ -329,8 +348,10 @@ private:
                        std::vector<RouteAction>& pending, uint64_t& out_at,
                        size_t* blocked_at = nullptr, bool* player_contact = nullptr);
     void parallel_frame(std::vector<ScriptIssue>& issues, unsigned& budget);
-    bool apply_transfer(const Args& args);
-    std::optional<Args> pending_transfer;
+    struct PlayerTransfer { int x, y, map_id, flags; };
+    bool apply_transfer(const Args& args, std::optional<PlayerTransfer>& player);
+    bool transfer_player(PlayerTransfer target);
+    std::optional<PlayerTransfer> pending_transfer;
     Title evaluate_title(const Event& event, const Startup& startup);
     Title evaluate_parallel_title(const Startup& startup);
     std::map<std::pair<std::string, uint32_t>, std::array<int, 10>> locals;

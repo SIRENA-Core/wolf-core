@@ -20,6 +20,38 @@ void test(const fs::path& root) {
     system[12].numbers = {{11,22,33}, {99,88,77}};
     system[13].numbers = {{-7,13,2}};
     system[13].strings = {{"sky.png"}};
+    // Legacy engines cancel temporary erasure on a same-frame page switch.
+    auto erase_case = [&](int version, bool legacy, bool change, bool delay, bool erased) {
+        Event e{7, "switch", 0, 0, {Page{},Page{}}};
+        auto& first = e.pages[0];
+        first.trigger = 1;
+        first.commands = {{102,0,{1},{"start"}},{401,0,{2}}};
+        if (change) first.commands.push_back({121,1,{2000172,1,0,0}});
+        if (delay) first.commands.push_back({180,1,{1}});
+        first.commands.push_back({173,1,{-2,0}});
+        first.commands.push_back({499,0});
+        auto& next = e.pages[1];
+        next.trigger = 0;
+        next.conditions[0] = 0x21;
+        next.variables[0] = 2000172;
+        next.thresholds[0] = 1;
+        next.commands = {{101,0,{},{"page1"}}};
+        auto t = World::title_event(e,system,{}, {e});
+        auto live = std::make_unique<World>(*t.continuation);
+        live->config.version = version;
+        live->config.legacy_page_switch_erase = legacy;
+        auto result = World::choose_title(t,0,0,std::move(live));
+        if (delay) result.advance_title(2);
+        require(!result.unsupported && result.erased(7) == erased);
+        if (change) require(result.global_number(172) == 1);
+        if (!erased) require(result.active_page(e) == &next);
+    };
+    erase_case(210,false,true,false,false);
+    erase_case(210,false,false,false,true);
+    erase_case(210,false,true,true,true);
+    erase_case(323,false,true,false,true);
+    erase_case(0,true,true,false,false);
+    erase_case(0,false,true,false,true);
     Event startup{8, "boot", 0, 0, {Page{}}};
     auto& page = startup.pages.front();
     page.trigger = 1;
@@ -195,14 +227,19 @@ void test(const fs::path& root) {
     // Window dimensions are display pixels, not the sprite sheet grid.
     auto window = World::title_event(show,system,{{50,"dialog",0,0,-1,{
         {150,0,{0x1030,20,0,70,50,1,255,40,30,100,0},{"skin.png"}},
+        {150,0,{0x1030,22,0,120,-16,1,255,40,30,100,0},{"skin.png"}},
         {150,0,{0x1020,21,0,1,1,1,255,40,30,100,0},{R"(\E\f[15]text)"}}
     }}});
     auto dialog = World::choose_title(window,1);
-    require(!dialog.unsupported && dialog.layers().size() == 3);
+    require(!dialog.unsupported && dialog.layers().size() == 4);
     const auto& skin = dialog.layers()[1];
-    require(skin.window_width == 70 && skin.window_height == 50 && skin.columns == 1);
+    require(skin.simple_window && !skin.empty_shape() &&
+            skin.window_width == 70 && skin.window_height == 50 && skin.columns == 1);
     const auto& caption = dialog.layers()[2];
     require(caption.outline && caption.font_size == 15 && caption.text == "text");
+    const auto& collapsed = dialog.layers()[3];
+    require(collapsed.id == 22 && collapsed.simple_window &&
+            collapsed.window_width == 120 && collapsed.window_height == 0 && collapsed.empty_shape());
     // Formatting can arrive via a string variable. Expand numeric parameters
     // before reading style and positioning commands.
     auto labels = World::title_event(show,system,{{50,"labels",0,0,-1,{
@@ -442,6 +479,33 @@ role)"}}
         w.interact();
     };
     constexpr int count = 2000000;
+    // A push script reads the first reserved destination immediately after
+    // op 201. The sprite still starts at the old pixel, not the final tile.
+    {
+        auto scene = w;
+        std::fill(scene.place.map.tiles.begin(),scene.place.map.tiles.end(),100000);
+        scene.config.step_width = 1;
+        auto& box = scene.place.map.events.front();
+        box.pages.front().route.settings[1] = 3;
+        scene.config.event_speeds.fill(scene.config.tile_size/2);
+        box.pages.front().commands = {
+            {121,0,{count,9190003,0,0}},
+            {201,0,{-1},{},Route{{},{{0,{}},{0,{}}}}},
+            {121,0,{count+1,9190003,0,0}},
+            {201,0,{-2},{},Route{{},{{0,{}}}}},
+            {121,0,{count+2,9180003,0,0}},
+            {202,0},
+            {121,0,{count+3,9190003,0,0}},
+            {101,0,{},{"done"}}};
+        scene.interact();
+        require(!scene.unsupported && scene.waiting());
+        require(scene.global_number(0) == 4 && scene.global_number(1) == 5);
+        require(scene.global_number(2) == 3);
+        require(scene.player_pixels().y == scene.config.tile_size);
+        require(scene.event_pose(box,box.pages.front()).pixels.y == 2*scene.config.tile_size);
+        scene.update(1000);
+        require(scene.message == "done" && scene.global_number(3) == 6);
+    }
     // A delayed route assignment to a global does not need an event target.
     {
         auto scene = w;
@@ -522,6 +586,110 @@ role)"}}
         route_page.commands = {{201,0,{-2},{},Route{{0,0,0,0,0,1},{{52,{}}}}}};
         scene.interact();
         require(scene.unsupported == 201 && scene.player_pattern(1) == 1);
+        // A repeating turn-in-place route (code 8..11 without explicit wait)
+        // paces each cycle by one frame instead of rejecting with unsupported=201.
+        auto spin = w;
+        spin.place.map.events.front().pages.front().commands = {
+            {201,0,{-2},{},Route{{3,3,3,0,3,3},{{11,{}},{10,{}},{8,{}},{9,{}}}}}};
+        spin.interact();
+        require(!spin.unsupported);
+        spin.update(50);
+        require(!spin.unsupported);
+        // A repeating approach route (code 17, flags=1) starting when already on
+        // the player's tile waits 1 frame and retries instead of failing op=201.
+        auto chase_same = w;
+        chase_same.place.map.events.front().x = uint32_t(chase_same.player.x);
+        chase_same.place.map.events.front().y = uint32_t(chase_same.player.y);
+        chase_same.place.map.events.front().pages.front().commands = {
+            {201,0,{-1},{},Route{{3,3,3,0,3,1},{{17,{}}}}}};
+        chase_same.interact();
+        require(!chase_same.unsupported);
+        chase_same.update(50);
+        require(!chase_same.unsupported);
+        // Overlapping touch events on the same tile prefer the later/higher-ID event.
+        World overlap(data, transfer(data, {-1, 1, 1, 1}));
+        overlap.place.map.layers = 1;
+        overlap.place.map.tiles.assign(size_t(overlap.place.map.width)*overlap.place.map.height, 0);
+        overlap.set.flags.at(overlap.set.tile_index(0)) = 0;
+        Event base_door{1, "door", 2, 1, {Page{}}};
+        base_door.pages.front().trigger = 3;
+        base_door.pages.front().commands = {{101, 0, {}, {"door"}}};
+        Event guard_ev{9, "guard", 2, 1, {Page{}}};
+        guard_ev.pages.front().trigger = 3;
+        guard_ev.pages.front().commands = {{101, 0, {}, {"guard"}}};
+        overlap.place.map.events = {base_door, guard_ev};
+        require(overlap.step(Facing::right));
+        overlap.arrive({1, 1});
+        require(overlap.message == "guard");
+        // Parallel op=101 waits while foreground is busy, then promotes to foreground
+        // and runs subsequent commands once the player confirms the message.
+        Event par_msg_boot{1,"par_msg_boot",0,0,{Page{}}};
+        par_msg_boot.pages.front().trigger = 1;
+        par_msg_boot.pages.front().commands = {
+            {102,0,{1},{"go"}}, {401,0,{2}},
+            {121,1,{2000070,1,0,4}},
+            {101,1,{},{"fg"}},
+            {499,0,{}}};
+        Common par_msg_ce;
+        par_msg_ce.id = 0;
+        par_msg_ce.name = "par_msg";
+        par_msg_ce.trigger = 34; // equal, conditional parallel
+        par_msg_ce.condition_address = 2000070;
+        par_msg_ce.condition_value = 1;
+        par_msg_ce.program = {
+            {101,0,{},{"from_parallel"}},
+            {121,0,{2000070,2,0,4}},
+            {121,0,{2000071,42,0,4}}};
+        auto pt = World::title_event(par_msg_boot, system, {par_msg_ce});
+        auto pw = World::choose_title(pt, 0);
+        pw.advance_title(2);
+        require(pw.parallel_issues.empty() && pw.message == "fg");
+        pw.interact(); // dismiss foreground message
+        pw.advance_title(5);
+        require(pw.parallel_issues.empty() && pw.message == "from_parallel");
+        pw.interact(); // confirm promoted parallel message
+        require(!pw.talking() && pw.global_number(71) == 42);
+        // op=290 character auto-flash (a[0] == 33 / 0x21) starts and clears cleanly.
+        auto cf = w;
+        cf.place.map.events.front().pages.front().commands = {
+            {290, 0, {33, 25, -2, 0, 100, 0, 0}},
+            {290, 0, {33, 0, -2, 0, 0, 0, 0}},
+            {101, 0, {}, {"flashed"}}};
+        cf.interact();
+        require(!cf.unsupported && cf.message == "flashed");
+        // op=122 keyboard string input with 0x1003 (half-width/digits mode) awaits text cleanly.
+        auto kb = w;
+        kb.place.map.events.front().pages.front().commands = {
+            {122, 0, {3000000, 0x1003, 8}},
+            {101, 0, {}, {R"(\s[0])"}}};
+        kb.interact();
+        require(!kb.unsupported && kb.awaiting_text() && kb.text_input_max() == 8);
+        require(kb.submit_text("19860904") && kb.message == "19860904");
+        // op=150 simple window (type 3) with non-positive dynamic dimensions clamps to 0
+        // instead of failing (e.g. off-screen lantern darkness border strips).
+        Event neg_boot{1, "neg_boot", 0, 0, {Page{}}};
+        neg_boot.pages.front().trigger = 1;
+        neg_boot.pages.front().commands = {
+            {102, 0, {1}, {"go"}}, {401, 0, {2}},
+            {150, 1, {48, 10, 0, 320, -40, 1, 255, 0, 240, 100, 0}, {"black.png"}},
+            {101, 1, {}, {"clamped"}},
+            {499, 0, {}}};
+        auto nt = World::title_event(neg_boot, system);
+        auto negpic = World::choose_title(nt, 0);
+        require(!negpic.unsupported && negpic.message == "clamped");
+        // op=124 character properties 11 (IsOnScreen), 13 (trigger), 14/15 (range X/Y).
+        auto cprop = w;
+        auto& cp_ev = cprop.place.map.events.front();
+        cp_ev.pages.front().range_x = 3;
+        cp_ev.pages.front().range_y = 2;
+        cp_ev.pages.front().commands = {
+            {124, 0, {2000021, 0x1000, -1, 11}},
+            {124, 0, {2000022, 0x1000, -1, 13}},
+            {124, 0, {2000023, 0x1000, -1, 14}},
+            {124, 0, {2000024, 0x1000, -1, 15}},
+            {101, 0, {}, {R"(\v[21],\v[22],\v[23],\v[24])"}}};
+        cprop.interact();
+        require(!cprop.unsupported && cprop.message == "1,0,3,2");
     }
     {
         auto zoom = w;
@@ -919,6 +1087,16 @@ role)"}}
     require(!w.unsupported && w.db.state.back().strings[1][0] == "text!");
     run({{250,0,{0,1,1,0x10002},{"oops","mixed"}}});
     require(w.unsupported == 250);
+    // Unallocated rows read the default empty string without growing the table.
+    run({{122,0,{3000000,0},{"original"}},
+         {250,0,{0,12,0,0x11010,3000000},{"","mixed"}},
+         {101,0,{},{R"(x\s[0])"}}});
+    require(!w.unsupported && w.message == "xoriginal");
+    run({{250,0,{0,12,0,0x11000,3000000},{"","mixed"}},
+         {101,0,{},{R"(x\s[0])"}}});
+    require(!w.unsupported && w.message == "x" && w.db.state.back().strings.size() == 2);
+    run({{250,0,{0,12,0,0x10002},{"outside","mixed"}}});
+    require(w.unsupported == 250);
     w.db.state.pop_back();
     w.db.user.resize(std::max<size_t>(w.db.user.size(), 90));
     w.db.user[89] = mixed;
@@ -1018,6 +1196,9 @@ role)"}}
          {300,0,{0,0},{"deleted_common_name"}},
          {300,0,{0,1,11},{"args"}}});
     require(!w.unsupported && w.message == "11,99:ref/literal");
+    // A named call may still carry zero padding after a parameter was removed.
+    run({{300,0,{0,3,1,2,0},{"args"}}});
+    require(!w.unsupported && w.message == "1,2:ref/literal");
     run({{300,0,{0,3,1,2,3},{"args"}}});
     require(w.unsupported == 300);
     // Reusing a stock common-event ID and name must still run the game's
@@ -1276,6 +1457,107 @@ role)"}}
         door.interact();
         require(door.message == "contact");
     }
+
+    // A held direction advances one configured unit. A half step can align
+    // the player with a box after a precise transfer without entering a wall.
+    {
+        World walker(data, transfer(data,{-1,1,1,1}));
+        auto& m = walker.place.map;
+        m.events = {event};
+        m.events.front().pages.front().commands = {{130,0,{-1,3,4,-1,33}}};
+        walker.interact();
+        require(walker.player_half() == Point{3,4});
+        m.layers = 1;
+        m.tiles.assign(size_t(m.width)*m.height,0);
+        walker.set.flags.at(walker.set.tile_index(0)) = 0;
+        walker.config.step_width = 1;
+        walker.config.hero_speeds.fill(walker.config.tile_size/2);
+        auto& box = m.events.front();
+        box.x = 2;
+        box.y = 1;
+        auto& page = box.pages.front();
+        page.graphic = "box";
+        page.route.settings[4] = 0;
+        page.commands = {{101,0,{},{"aligned"}}};
+        walker.set_held_keys(1 << 6);
+        require(walker.step(Facing::right));
+        require(walker.player_half() == Point{4,4} && walker.step_frames() == 4);
+        walker.update(100);
+        walker.set_held_keys(1 << 8);
+        require(!walker.step(Facing::up) && walker.player_half() == Point{4,4});
+        walker.interact();
+        require(walker.message == "aligned");
+        walker.interact();
+        walker.set_held_keys(1 << 4);
+        require(walker.step(Facing::left) && walker.player_half() == Point{3,4});
+        walker.update(200);
+        require(walker.step(Facing::left) && walker.player_half() == Point{2,4});
+        walker.update(300);
+        walker.config.step_width = 2;
+        require(walker.step(Facing::left) && walker.player_half() == Point{0,4});
+        walker.update(500);
+        walker.config.step_width = 1;
+        require(!walker.step(Facing::left));
+    }
+
+    // A scripted half-tile offset persists across full manual strides.
+    // Entering a floor trigger's tile should not require realignment.
+    for (int mode : {3, 4}) {
+        World door(data, transfer(data,{-1,1,1,1}));
+        auto& map = door.place.map;
+        map.events = {event};
+        map.events.front().pages.front().commands = {{130,0,{-1,3,2,-1,33}}};
+        door.interact();
+        require(door.player_half() == Point{3,2});
+        map.layers = 1;
+        map.tiles.assign(size_t(map.width)*map.height,0);
+        door.set.flags.at(door.set.tile_index(0)) = 0;
+        map.events = {event};
+        auto& floor = map.events.front().pages.front();
+        floor.trigger = uint8_t(mode);
+        floor.route.settings[4] = 8;
+        floor.commands = {{101,0,{},{"entered"}}};
+        map.events.front().x = 2;
+        require(door.step(Facing::down));
+        door.update(300);
+        door.arrive({1,1});
+        require(door.player_half() == Point{3,4} && !door.talking());
+        require(door.step(Facing::right));
+        door.update(600);
+        door.arrive({1,2});
+        require(door.player_half() == Point{5,4} && door.message == "entered");
+        door.interact();
+        door.arrive({2,2});
+        require(door.talking() == (mode == 3));
+    }
+    {
+        World door(data, transfer(data,{-1,1,1,1}));
+        auto& map = door.place.map;
+        map.events = {event};
+        map.events.front().pages.front().commands = {{130,0,{-1,2,5,-1,33}}};
+        door.interact();
+        require(door.player_half() == Point{2,5});
+        Event floor = event;
+        auto& page = floor.pages.front();
+        page.trigger = 3;
+        page.route.settings[4] = 8;
+        page.commands = {{101,0,{},{"floor"}}};
+        auto exact = floor;
+        exact.id = floor.id + 1;
+        exact.pages.front().range_y = 1;
+        exact.pages.front().commands = {{101,0,{},{"exact"}}};
+        map.events = {floor,exact};
+        door.arrive({1,3});
+        require(door.message == "exact");
+        door.interact();
+        map.events.pop_back();
+        door.arrive({1,3});
+        require(door.message == "floor");
+    }
+
+    static_assert(valid_texture_size(256,9408) && valid_texture_size(256,18144) && valid_texture_size(5280,480));
+    static_assert(valid_texture_size(512,16384) && !valid_texture_size(513,16384));
+    static_assert(!valid_texture_size(32769,1) && !valid_texture_size(0,100));
 
     // A non-divisible atlas keeps a constant stride through the last frame.
     {
@@ -1730,6 +2012,85 @@ role)"}}
         bw.advance_title(30);
         require(!bw.layers().front().blink.has_value());
         require(bw.layers().front().tone[0] == 0);
+        // Single-picture op=290 with range-end left at 0 must apply to first picture without failing.
+        Event zero_end{1,"zero_end",0,0,{Page{}}};
+        zero_end.pages.front().trigger = 1;
+        zero_end.pages.front().commands = {
+            {102,0,{1},{"go"}}, {401,0,{2}},
+            {150,1,{32,2,0,1,1,1,255,0,0,100,0},{"hi"}},
+            {290,1,{16,0,2,0,50,60,70}},
+            {290,1,{48,1,2,0,1,1,10}},
+            {499,0,{}}};
+        auto zt = World::title_event(zero_end, system);
+        auto zw = World::choose_title(zt, 0);
+        require(zw.unsupported == 0);
+        require(!zw.layers().empty() && zw.layers().front().tone == std::array<int,3>{50,60,70});
+        // op=121 abs assignment (assign_op=8) combined with binary rhs_op (e.g. 0x1800 = |a - b|).
+        Event abs_ev{1,"abs_ev",0,0,{Page{}}};
+        abs_ev.pages.front().trigger = 1;
+        abs_ev.pages.front().commands = {
+            {102,0,{1},{"go"}}, {401,0,{2}},
+            {121,1,{2000010,10,25,0x1800}},
+            {121,1,{2000011,10,25,0x1801}},
+            {101,1,{},{R"(\v[10],\v[11])"}},
+            {499,0,{}}};
+        auto at = World::title_event(abs_ev, system);
+        auto aw = World::choose_title(at, 0);
+        require(aw.unsupported == 0);
+        require(aw.message == "15,15");
+        // op=174 (return to title / Game Over) inside a parallel event must succeed.
+        Event par_boot{1, "par_boot", 0, 0, {Page{}}};
+        par_boot.pages.front().trigger = 1;
+        par_boot.pages.front().commands = {{102, 0, {1}, {"go"}}, {401, 0, {2}}, {180, 1, {10}}, {499, 0, {}}};
+        Event par_go{2, "par_go", 0, 0, {Page{}}};
+        par_go.pages.front().trigger = 2;
+        par_go.pages.front().commands = {{174, 0}};
+        auto pt = World::title_event(par_boot, system, {}, {par_go});
+        auto pw = World::choose_title(pt, 0);
+        pw.advance_title(1);
+        require(pw.unsupported == 0 && pw.parallel_issues.empty() && pw.title_requested);
+        // op=124 position_query 5..7 returns Layer 1..3 tileset index matching op=242.
+        World tile_q(data, transfer(data, {-1, 1, 1, 1}));
+        tile_q.place.map.width = 4;
+        tile_q.place.map.height = 4;
+        tile_q.place.map.layers = 3;
+        tile_q.place.map.tiles.assign(3 * 4 * 4, 100000u);
+        tile_q.set.slots = 8;
+        tile_q.set.flags.assign(32, 0);
+        tile_q.set.tags.assign(32, 0);
+        tile_q.place.map.tiles[(2 * 4 + 2) * 4 + 1] = 5; // layer 3 (idx 2), (2,1) -> tileset index 5 + 8 = 13
+        tile_q.place.map.tiles[(2 * 4 + 0) * 4 + 1] = 0; // blank base tile 0 -> reports 0
+        tile_q.player = {0, 0};
+        Event tile_ev{1, "tile_q", 0, 0, {Page{}}};
+        tile_ev.pages.front().commands = {
+            {124, 0, {2000010, 0x72000, 2, 1}}, // layer 3 at (2,1) -> 13
+            {124, 0, {2000011, 0x52000, 2, 1}}, // layer 1 at (2,1) -> 0 (autotile 0)
+            {124, 0, {2000013, 0x72000, 0, 1}}, // layer 3 at (0,1) -> 0 (blank base tile 0)
+            {242, 0, {3, 1, 1, 1, 1, 2000010}}, // copy layer 3 tile to (1,1)
+            {124, 0, {2000012, 0x72000, 1, 1}}, // layer 3 at (1,1) -> 13
+        };
+        tile_q.place.map.events = {tile_ev};
+        tile_q.interact();
+        require(tile_q.unsupported == 0);
+        require(tile_q.global_number(10) == 13);
+        require(tile_q.global_number(11) == 0);
+        require(tile_q.global_number(12) == 13);
+        require(tile_q.global_number(13) == 0);
+        // op=124 bit 0x20 accepts precise (half-tile) coordinates for position queries.
+        tile_q.set.flags[13] = 15; // tile at (2,1) is blocked
+        tile_ev.pages.front().commands = {
+            {124, 0, {2000014, 0x22020, 4, 2}},  // half-tile (4,2) -> cell (2,1) blocked -> 1
+            {124, 0, {2000015, 0x22020, 5, 3}},  // half-tile (5,3) -> cell (2,1) blocked -> 1
+            {124, 0, {2000016, 0x22020, 0, 2}},  // half-tile (0,2) -> cell (0,1) passable -> 0
+            {124, 0, {2000017, 0x22020, -1, 0}}, // negative half-tile -> cell (-1,0) out of bounds -> 1
+        };
+        tile_q.place.map.events = {tile_ev};
+        tile_q.interact();
+        require(tile_q.unsupported == 0);
+        require(tile_q.global_number(14) == 1);
+        require(tile_q.global_number(15) == 1);
+        require(tile_q.global_number(16) == 0);
+        require(tile_q.global_number(17) == 1);
     }
 
     // Party graphic special operations: 0x34/0x44 (sync ON/OFF) and 0x74/0x84 (memorize/load).
@@ -2013,6 +2374,14 @@ role)"}}
         map.tiles[area] = 100000;
         bush.draw_map(320,240,0);
         require(bush.missing_base_tiles().empty());
+        // A blank autotile still supplies its own collision attributes.
+        map.tiles[area] = 200000;
+        game.set.automatic[1].clear();
+        game.set.flags.at(1) = 15;
+        bush.draw_map(320,240,0);
+        require(!game.can_stand({0,0}));
+        game.set.flags.at(1) = 0;
+        require(game.can_stand({0,0}));
     }
     run({{270,0,{2,1},{"actor.png"}}});
     require(w.hero == "actor.png" && !w.unsupported);
@@ -2032,8 +2401,16 @@ role)"}}
         action.pages.front().commands = {{270,0,{0x94}}};
         group.interact();
         require(!group.unsupported && group.step(Facing::right));
-        require(group.follower_trail() == std::vector<Point>{{2,1}});
+        require(group.follower_trail() == std::vector<Point>{{4,2}});
         require(group.followers.size() == 1);
+        group.update(400);
+        action.x = 4;
+        action.pages.front().commands = {
+            {124,0,{count,0x1000,-3,0}}, {124,0,{count+1,0x1000,-3,5}},
+            {124,0,{count+2,0x1000,-4,6}}};
+        group.interact();
+        require(!group.unsupported && group.global_number(0) == 2 &&
+                group.global_number(1) == 6 && group.global_number(2) == -1);
     }
     {
         World party(data,transfer(data,{-1,1,1,1}));
@@ -2044,7 +2421,8 @@ role)"}}
         party.place.map.events[0].pages[0].commands = {
             {270,0,{36}},
             {201,0,{-3},{},Route{{},{{38,{}},{44,{0}},{2,{}},{47,{40}}}}},
-            {202,0,{}}, {270,0,{0,2}}, {101,0,{},{"done"}}};
+            {202,0,{}}, {124,0,{count,0x1000,-3,6}}, {124,0,{count+1,0x1000,-3,7}},
+            {124,0,{count+2,0x1000,-3,2}}, {270,0,{0,2}}, {101,0,{},{"done"}}};
         party.interact();
         require(!party.unsupported && party.waiting() && party.followers.size() == 1 &&
                 party.followers.front() == "guest.png" && party.hero == "leader.png");
@@ -2054,6 +2432,10 @@ role)"}}
         require(party.waiting() && party.player == Point{1,1} && party.facing == Facing::down);
         party.update(2000);
         require(!party.unsupported && party.message == "done" && party.followers.empty());
+        const auto camera = party.camera_origin();
+        require(party.global_number(0) == follower->pixels.x + party.config.tile_size/2 - camera.x);
+        require(party.global_number(1) == follower->pixels.y + party.config.tile_size - camera.y);
+        require(party.global_number(2) == 4);
         require(!party.routed_follower(0));
     }
     run({{140,0,{33554432,30,0,0,80,100},{"music.ogg"}}});
@@ -2127,6 +2509,8 @@ role)"}}
         require(!ended.unsupported && !ended.quit_requested && !ended.talking() &&
                 ended.title_requested && !ended.can_walk());
         auto restarted = std::move(ended).restart_title();
+        const auto& initial = restarted.continuation->place;
+        require(initial.name == transfer(data,{-1,int(initial.x),int(initial.y),initial.map_id}).name);
         require(restarted.continuation->save_dir == directory &&
                 !restarted.continuation->stopped() && !restarted.choices.empty());
         // In-memory slots used by replay must survive the reset, unlike live
@@ -2273,6 +2657,44 @@ role)"}}
         require(strw.unsupported == 122);
     }
 
+    // A mouse edge belongs to one logical frame. Reading it twice or
+    // sampling a held button again must not consume or retrigger it.
+    {
+        Event button{7,"button",0,0,{Page{}}};
+        auto& start = button.pages.front();
+        start.trigger = 1;
+        start.commands = {{102,0,{1},{"start"}}, {401,0,{2}},
+            {150,1,{0x1030,40,0,100,60,1,255,100,80,50,0},{"<SQUARE>"}}};
+        for (int i = 0; i < 5; ++i) {
+            start.commands.insert(start.commands.end(), {
+                {180,1,{1}}, {124,1,{count,0x4000,40,8}}, {124,1,{count+1,0x3000,7}},
+                {124,1,{count+2,0x3000,7}}, {124,1,{count+3,0x4000,41,8}},
+                {121,1,{count+4,9000071,0,0}}, {121,1,{count+5,9000072,0,0}}});
+        }
+        start.commands.push_back({180,1,{10}});
+        start.commands.push_back({499,0});
+        auto cursor = World::choose_title(World::title_event(button,system),0);
+        cursor.config.width = 320;
+        cursor.config.height = 240;
+        int tick = 0;
+        auto poll = [&](int x, int y, int buttons, int hit, int click) {
+            cursor.set_pointer(x,y,buttons);
+            cursor.advance_title(++tick);
+            require(!cursor.unsupported && cursor.uses_pointer());
+            require(cursor.global_number(0) == hit && cursor.global_number(3) == 0);
+            require(cursor.global_number(1) == click && cursor.global_number(2) == click);
+            require(cursor.global_number(4) == x && cursor.global_number(5) == y);
+        };
+        require(!cursor.uses_pointer());
+        poll(75,65,1,1,2);
+        poll(124,94,1,1,1);
+        poll(125,94,0,0,0);
+        poll(124,95,1,0,2);
+        poll(-1,-1,0,0,0);
+        cursor.advance_title(tick+2);
+        require(!cursor.uses_pointer());
+    }
+
     // Separate X/Y zoom, SamePrintType (blend 15), SameValue (-1000000), and 124 PictureInfo.
     {
         auto zoom_title = read_title(data);
@@ -2342,6 +2764,23 @@ role)"}}
         res.attach_clock(0);
         // Simulate continuous mode via choose_title on a fresh instance with same common events.
         auto res_title = read_title(data);
+        // A parallel page owns its local operands until it yields. Player
+        // transfers must resume only after the borrowed stack is restored.
+        for (const int target : {-1, 1100000}) {
+            auto jump = World::choose_title(res_title, 0);
+            jump.dismiss();
+            jump.db.common.clear();
+            jump.place = transfer(data, {-1, 1, 1, 1});
+            Event sender{777, "sender", 2, 2, {Page{}}};
+            sender.pages.front().trigger = 2;
+            sender.pages.front().commands = {
+                {121,0,{1100000,-1,0,0}}, {121,0,{1100001,3,0,0}},
+                {130,0,{target,1100001,2,1,0}}, {121,0,{2000042,1,0,0}}};
+            jump.place.map.events = {sender};
+            jump.advance_title(1);
+            require(!jump.unsupported && jump.parallel_issues.empty());
+            require(jump.player == Point{3,2} && jump.global_number(42) == 0);
+        }
         auto vm2 = World::choose_title(res_title, 0);
         vm2.dismiss();
         vm2.db.common = res.db.common;
@@ -2735,6 +3174,295 @@ role)"}}
         scene.interact();
         scene.update(500);
         require(!scene.unsupported);
+
+        // Nonzero op=121 range writes skip out-of-range tail addresses (e.g. self[0]..+200).
+        vrun({{121, 0, {1100000, 1, 0, 0x10100, 200}},
+              {101, 0, {}, {R"(\self[0] \self[9])"}}});
+        require(!v.unsupported && v.message == "1 1");
+        vrun({{121, 0, {1100010, 1, 0, 0x10100, 0}}});
+        require(v.unsupported == 121);
+
+        // Quarter-tile (0x20) subcell passability honours a persistent half-tile offset.
+        auto qt = v;
+        qt.dismiss();
+        auto& qev = qt.place.map.events.front();
+        qev.x = 0; qev.y = 0;
+        qev.pages.front().trigger = 0;
+        qev.pages.front().commands = {{130, 0, {-1, 2, 3, -1, 33}}};
+        qt.player = {0, 0};
+        qt.interact();
+        require(!qt.unsupported && qt.player == Point{1, 1} && qt.player_half() == Point{2, 3});
+        qt.place.map.events.clear();
+        qt.place.map.layers = 1;
+        qt.place.map.width = 5;
+        qt.place.map.height = 5;
+        qt.place.map.tiles.assign(25, 0);
+        qt.set.slots = 1;
+        qt.set.flags = {0x200, 0x0, 0x2c, 0x23}; // base tiles: 0=floor, 1=bottom-half(BL|BR), 2=top-half(TL|TR)
+        auto set_tile = [&](int x, int y, uint32_t tile) {
+            qt.place.map.tiles[size_t(x) * qt.place.map.height + size_t(y)] = tile;
+        };
+        for (int x = 1; x <= 3; ++x) {
+            set_tile(x, 1, 1); // 0x2c: bottom half passable
+            set_tile(x, 2, 2); // 0x23: top half passable
+        }
+        require(qt.can_move({1, 1}, Facing::right));
+        require(!qt.can_move({1, 1}, Facing::up));
+        require(!qt.can_move({1, 1}, Facing::down));
+        require(qt.step(Facing::right));
+        require(qt.player == Point{2, 1} && qt.player_half() == Point{4, 3});
+
+        // Quarter-tile 0x20 blocked-bit polarity (TL=8, TR=4, BL=2, BR=1):
+        // 0x28 (TL blocked) left of 0x24 (TR blocked) leaves center columns passable,
+        // while 0x20 is fully passable and 0x2f is fully blocked.
+        auto qt2 = v;
+        qt2.dismiss();
+        qt2.place.map.events.clear();
+        qt2.place.map.layers = 1;
+        qt2.place.map.width = 5;
+        qt2.place.map.height = 5;
+        qt2.place.map.tiles.assign(25, 0);
+        qt2.set.slots = 1;
+        qt2.set.flags = {0x200, 0x0, 0x28, 0x24, 0x20, 0x2f};
+        qt2.place.map.tiles[1 * 5 + 2] = 1; // (1,2): 0x28 TL blocked
+        qt2.place.map.tiles[2 * 5 + 2] = 2; // (2,2): 0x24 TR blocked
+        qt2.place.map.tiles[3 * 5 + 1] = 3; // (3,1): 0x20 all passable
+        qt2.place.map.tiles[3 * 5 + 2] = 4; // (3,2): 0x2f all blocked
+        require(qt2.can_move({2, 1}, Facing::right));  // into 0x20
+        require(!qt2.can_move({3, 1}, Facing::down));  // into 0x2f
+        qt2.config.step_width = 1; // half-tile stepping
+        qt2.set_held_keys((1u << int(Facing::right)) | (1u << int(Facing::down)));
+        qt2.player = {1, 1};
+        require(qt2.step(Facing::right)); // half (3,2) straddling x=1..2
+        require(qt2.player_half() == Point{3, 2});
+        require(qt2.step(Facing::down));  // half (3,3)
+        require(qt2.step(Facing::down));  // half (3,4) through 0x28|0x24 center
+        require(qt2.player_half() == Point{3, 4});
+
+        // Empty void tiles (auto-tile slot 0 on all layers) honor flags[0] (e.g. 0x0f blocked),
+        // while slot 0 on upper layers remains transparent over a passable Layer 0 tile.
+        auto void_test = v;
+        void_test.dismiss();
+        void_test.place.map.events.clear();
+        void_test.place.map.layers = 2;
+        void_test.place.map.width = 4;
+        void_test.place.map.height = 4;
+        void_test.place.map.tiles.assign(4 * 4 * 2, 100000); // all void (slot 0)
+        void_test.set.slots = 1;
+        void_test.set.flags = {0x0f, 0x0}; // slot 0 = blocked (0x0f), base tile 0 = passable (0x0)
+        void_test.place.map.tiles[1 * 4 + 1] = 0; // (1,1) L0 = base tile 0 (passable), L1 = 100000 (transparent)
+        void_test.place.map.tiles[2 * 4 + 1] = 0; // (2,1) L0 = base tile 0 (passable), L1 = 100000 (transparent)
+        require(void_test.can_move({1, 1}, Facing::right));  // (1,1) -> (2,1) passable
+        require(!void_test.can_move({1, 1}, Facing::left));  // (1,1) -> (0,1) void blocked by flags[0]=0x0f
+        require(!void_test.can_move({1, 1}, Facing::up));    // (1,1) -> (1,0) void blocked by flags[0]=0x0f
+
+        // 8-direction route opcode 54 falls back to orthogonal axes when the diagonal corner is blocked.
+        auto diag_fb = void_test;
+        diag_fb.config.directions = 8;
+        diag_fb.place.map.layers = 1;
+        diag_fb.place.map.width = 5;
+        diag_fb.place.map.height = 5;
+        diag_fb.place.map.tiles.assign(25, 0);
+        diag_fb.set.slots = 1;
+        diag_fb.set.flags = {0x200, 0x0, 0x0f}; // base 0=floor, base 1=wall
+        diag_fb.place.map.tiles[1 * 5 + 2] = 1; // wall at (1,2) blocks diagonal from (2,2) to (1,1)
+        diag_fb.player = {0, 0};
+        Event mover{};
+        mover.id = 5;
+        mover.x = 2;
+        mover.y = 2;
+        Page mp{};
+        mp.trigger = 0;
+        mp.graphic = "actor.png";
+        mp.route.settings = {0, 3, 0, 1, 0, 2};
+        mp.route.steps = {{54, {1, 1}}, {54, {1, 1}}};
+        mp.commands = {};
+        mover.pages.push_back(std::move(mp));
+        diag_fb.place.map.events = {std::move(mover)};
+        for (uint64_t ms = 100; ms <= 3000; ms += 100) diag_fb.update(ms);
+        require(!diag_fb.unsupported && diag_fb.place.map.events.front().x == 1 &&
+                diag_fb.place.map.events.front().y == 1);
+
+        // 8-direction player movement (move_directions == 8) steps diagonally when both
+        // corner-adjacent tiles are clear, slides along a clear cardinal axis when a corner
+        // is blocked, and stays cardinal-only when move_directions == 4.
+        auto p8 = diag_fb;
+        p8.place.map.events.clear();
+        p8.config.move_directions = 8;
+        p8.player = {2, 2};
+        require(p8.step_diagonal(Facing::right, Facing::down)); // (2,2) -> (3,3), clear corners
+        require(p8.player == Point{3, 3});
+        p8.player = {2, 2};
+        // Wall at (1,2) blocks diagonal (2,2)->(1,1); slides up to (2,1).
+        require(p8.step_diagonal(Facing::left, Facing::up));
+        require(p8.player == Point{2, 1});
+        p8.config.move_directions = 4;
+        p8.player = {2, 2};
+        require(p8.step_diagonal(Facing::right, Facing::down)); // 4-dir falls back to vertical (2,3)
+        require(p8.player == Point{2, 3});
+
+        // Autonomous move type 3 (Approach Player) pursues the player and triggers touch events.
+        auto chase = qt;
+        chase.place.map.tiles.assign(25, 0);
+        chase.player = {2, 3};
+        Event chaser{};
+        chaser.id = 7;
+        chaser.x = 2;
+        chaser.y = 1;
+        Page cpage{};
+        cpage.trigger = 4;
+        cpage.graphic = "actor.png";
+        cpage.route.settings = {3, 3, 0, 3, 0, 2}; // move_type=3 (approach), speed=3, freq=0
+        cpage.commands = {{101, 0, {}, {"caught"}}};
+        chaser.pages.push_back(std::move(cpage));
+        chase.place.map.events = {std::move(chaser)};
+        for (uint64_t ms = 100; ms <= 4000 && chase.message.empty(); ms += 50)
+            chase.update(ms);
+        require(!chase.unsupported && chase.message == "caught" &&
+                chase.place.map.events.front().y >= 2);
+
+        // op=124 character property 4 returns character altitude (0 on ground).
+        vrun({{124, 0, {2000018, 0x1200, -2, 4}},
+              {101, 0, {}, {R"(\v[18])"}}});
+        require(!v.unsupported && v.message == "0");
+
+        // op=250 DB read with destination -1 discards the result instead of failing.
+        vrun({{250, 0, {0, 0, 0, 0x1000, -1}},
+              {101, 0, {}, {"discarded"}}});
+        require(!v.unsupported && v.message == "discarded");
+
+        // Simultaneous held keys: non-waiting op=123 polls can read multiple held keys
+        // (e.g. Cancel=11 and Right=6) within the same frame without overlapping interact().
+        v.set_held_keys((1u << 11) | (1u << 6));
+        vrun({{123, 0, {2000019, 0x20}},
+              {123, 0, {2000020, 0x01}},
+              {101, 0, {}, {R"(\v[19],\v[20])"}}});
+        require(!v.unsupported && v.message == "11,6");
+        v.set_held_keys(0);
+        vrun({{123, 0, {2000019, 0x20}},
+              {123, 0, {2000020, 0x01}},
+              {101, 0, {}, {R"(\v[19],\v[20])"}}});
+        require(!v.unsupported && v.message == "0,0");
+
+        // World::resume() executes >10,000 commands in a single resume without hitting
+        // the old 10,000-command cap (needed by heavy UI redraw common events).
+        vrun({{121, 0, {2000021, 0, 0, 0}},
+              {170, 0, {}},
+              {121, 1, {2000021, 1, 0, 0x0100}},
+              {111, 1, {1, 2000021, 4000, 2}},
+              {401, 1, {1}},
+              {171, 2, {}},
+              {499, 1, {}},
+              {498, 0, {}},
+              {101, 0, {}, {R"(\v[21])"}}});
+        require(!v.unsupported && v.message == "4000");
+
+        // Reading an empty string variable as an integer yields 0; numeric strings parse;
+        // non-empty non-numeric strings remain rejected.
+        vrun({{122, 0, {3000003, 0}, {""}},
+              {121, 0, {2000022, 3000003, 0, 0}},
+              {122, 0, {3000003, 0}, {"42"}},
+              {121, 0, {2000024, 3000003, 0, 0}},
+              {101, 0, {}, {R"(\v[22],\v[24])"}}});
+        require(!v.unsupported && v.message == "0,42");
+
+        // Exact-anchor touch event (lower ID) overrides a wide range_x/range_y touch zone
+        // (higher ID), while same-anchor overlaps still prefer the higher event ID.
+        auto touch_prio = v;
+        touch_prio.dismiss();
+        touch_prio.place.map.layers = 1;
+        touch_prio.place.map.width = 5;
+        touch_prio.place.map.height = 5;
+        touch_prio.place.map.tiles.assign(25, 0);
+        touch_prio.set.slots = 1;
+        touch_prio.set.flags = {0x200, 0x0};
+        touch_prio.player = {1, 2};
+        Event exact_warp{};
+        exact_warp.id = 0;
+        exact_warp.x = 0;
+        exact_warp.y = 2;
+        Page ep{};
+        ep.trigger = 3;
+        ep.commands = {{101, 0, {}, {"exact_warp"}}};
+        exact_warp.pages.push_back(std::move(ep));
+        Event wide_zone{};
+        wide_zone.id = 4;
+        wide_zone.x = 3;
+        wide_zone.y = 2;
+        Page zp{};
+        zp.trigger = 3;
+        zp.range_x = 10;
+        zp.range_y = 2;
+        zp.commands = {{101, 0, {}, {"wide_zone"}}};
+        wide_zone.pages.push_back(std::move(zp));
+        touch_prio.place.map.events = {std::move(exact_warp), std::move(wide_zone)};
+        require(touch_prio.step(Facing::left));
+        touch_prio.arrive_half({2, 4});
+        require(!touch_prio.unsupported && touch_prio.message == "exact_warp");
+        touch_prio.dismiss();
+        require(touch_prio.step(Facing::right));
+        touch_prio.arrive_half({0, 4});
+        require(!touch_prio.unsupported && touch_prio.message == "wide_zone");
+
+        // op=250 row-name resolution follows linked_table into db.user row_names.
+        {
+            World lw = v;
+            lw.dismiss();
+            if (lw.db.user.size() <= 2) lw.db.user.resize(3);
+            lw.db.user[2].row_mode = 0;
+            lw.db.user[2].row_names = {"a", "b", "jewel"};
+            if (lw.db.state.size() <= 7) lw.db.state.resize(8);
+            lw.db.state[7].name = "inv";
+            lw.db.state[7].linked_table = 2;
+            lw.db.state[7].row_names = {"", "", ""};
+            lw.db.state[7].field_names = {"count"};
+            lw.db.state[7].fields = {1000};
+            lw.db.state[7].numbers = {{0}, {0}, {5}};
+            lw.place.map.events.front().pages.front().commands = {
+                {250, 0, {7, 0, 0, 0x71000, 2000020}, {"", "inv", "jewel", "count"}},
+                {101, 0, {}, {R"(\v[20])"}},
+            };
+            lw.interact();
+            require(!lw.unsupported && lw.message == "5");
+        }
+
+        // A deleted map event leaves a gap in the IDs. Moving it cannot
+        // move another event or stop the rest of the calling page.
+        vrun({{130, 0, {5, 1, 1, 0, 0}}, {101, 0, {}, {"continued"}}});
+        require(!v.unsupported && v.message == "continued");
+        require(v.place.map.events.size() == 1 && v.place.map.events.front().y == 2);
+        vrun({{130, 0, {5, 1, 1, 0, 2}}});
+        require(v.unsupported == 130);
+        vrun({{130, 0, {5, -1, 1, 0, 0}}});
+        require(v.unsupported == 130);
+
+        // op=130 evaluates a variable target event ID (a[0] >= 1000000).
+        {
+            World tw = v;
+            tw.dismiss();
+            tw.place.map.width = 10;
+            tw.place.map.height = 10;
+            Event box{};
+            box.id = 7;
+            box.x = 1;
+            box.y = 1;
+            Page bp{};
+            bp.trigger = 0;
+            box.pages.push_back(std::move(bp));
+            tw.place.map.events.push_back(std::move(box));
+            tw.place.map.events.front().pages.front().commands = {
+                {121, 0, {2000021, 7, 0, 0}},
+                {130, 0, {2000021, 4, 5, 0, 0}},
+                {101, 0, {}, {"moved"}},
+            };
+            tw.interact();
+            require(!tw.unsupported && tw.message == "moved");
+            require(tw.place.map.events.back().x == 4 && tw.place.map.events.back().y == 5);
+        }
+
+        vrun({{122, 0, {3000003, 0}, {"abc"}},
+              {121, 0, {2000023, 3000003, 0, 0}}});
+        require(v.unsupported == 121);
     }
 
 }

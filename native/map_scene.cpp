@@ -19,6 +19,8 @@ void MapScene::chip(uint32_t tile, int x, int y, uint64_t time, uint8_t opacity)
     auto index = tile / 100000 - 1;
     if (!index) return;
     const auto& file = world.set.automatic.at(index);
+    // An assigned slot may have passage flags but no image to draw.
+    if (file.empty()) return;
     const auto sheet = dimensions(file);
     if (sheet.x % size || sheet.y != 5 * size) throw std::runtime_error("Unsupported autotile");
     int frame = int((time / 240) % (sheet.x / size));
@@ -72,8 +74,19 @@ void MapScene::actor(const std::string& file, int direction, int pattern, int x,
 
 void MapScene::step(Facing dir, uint64_t now) {
     if (moving) return;
-    previous = world.player;
+    previous = world.player_half();
     moving = world.step(dir);
+    if (moving) {
+        started = now;
+        movement_ms = uint64_t(world.step_frames()) * 1000 / 60;
+        stride = 2 - stride;
+    }
+}
+
+void MapScene::step_diagonal(Facing horizontal, Facing vertical, uint64_t now) {
+    if (moving) return;
+    previous = world.player_half();
+    moving = world.step_diagonal(horizontal, vertical);
     if (moving) {
         started = now;
         movement_ms = uint64_t(world.step_frames()) * 1000 / 60;
@@ -85,7 +98,7 @@ void MapScene::update(uint64_t now) {
     world.update(now);
     if (moving && now - started >= movement_ms) {
         moving = false;
-        world.arrive(previous);
+        world.arrive_half(previous);
     }
 }
 
@@ -100,8 +113,9 @@ void MapScene::draw_map(int view_w, int view_h, uint64_t now) {
     if (moving) {
         const auto phase = std::min(now - started, movement_ms);
         const int remain = size - int(phase * size / movement_ms);
-        px += (previous.x - world.player.x) * remain;
-        py += (previous.y - world.player.y) * remain;
+        const auto target = world.player_half();
+        px += (previous.x - target.x) * remain / 2;
+        py += (previous.y - target.y) * remain / 2;
         if (phase * 16 >= 3 * movement_ms && phase * 16 < 13 * movement_ms) pattern = stride;
     }
     camera = world.camera_origin({px,py}, view_w, view_h);
@@ -132,14 +146,14 @@ void MapScene::draw_map(int view_w, int view_h, uint64_t now) {
         if (i > trail.size()) continue;
         const Point end = trail[i-1];
         const Point start = i < trail.size() ? trail[i] : end;
-        const auto toward = i > 1 ? trail[i-2] : world.player;
+        const auto toward = i > 1 ? trail[i-2] : world.player_half();
         auto delta = moving && start != end ? Point{end.x-start.x, end.y-start.y}
                                            : Point{toward.x-end.x, toward.y-end.y};
         int direction = delta.x ? (delta.x > 0 ? 6 : 4) : (delta.y > 0 ? 2 : 8);
         int remain = moving ? size - int(std::min(now-started, movement_ms) * size / movement_ms) : 0;
         actor(world.followers[i-1], direction, pattern,
-              end.x*size + (start.x-end.x)*remain - camera.x,
-              end.y*size + (start.y-end.y)*remain - camera.y, 255);
+              (end.x*size + (start.x-end.x)*remain)/2 - camera.x,
+              (end.y*size + (start.y-end.y)*remain)/2 - camera.y, 255);
     }
     bool player_drawn = world.above_tiles;
     auto draw_player = [&] {

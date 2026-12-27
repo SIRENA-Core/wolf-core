@@ -4,6 +4,13 @@
 #include <utility>
 
 namespace wolf {
+// Tilesets and effect strips can be much longer than a screen. Keep the
+// allocation cap independent of their orientation (32 MiB at RGBA8888).
+constexpr bool valid_texture_size(int width, int height) {
+    return width > 0 && height > 0 && width <= 32768 && height <= 32768 &&
+           int64_t(width) * height <= 8 * 1024 * 1024;
+}
+
 // Scene state, layer ordering and sprite addressing are shared by the two hosts.
 class MapScene {
     Point previous{};
@@ -30,6 +37,7 @@ public:
     bool walking() const { return moving; }
     const auto& missing_base_tiles() const { return missing_tiles; }
     void step(Facing dir, uint64_t now);
+    void step_diagonal(Facing horizontal, Facing vertical, uint64_t now);
     void update(uint64_t now);
     void reposition(Point cell) {
         world.player = cell;

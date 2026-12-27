@@ -750,6 +750,35 @@ public:
         } else if (++position >= branch->messages.size() && !scene) back();
         return true;
     }
+    // Poll the same physical key state for key-down and continuous walking.
+    // Scripted playback uses only its own input, never the desktop keyboard.
+    void sample_keys() {
+        World* vm = exploring() ? &scene->world : opening ? &*opening : menu.get();
+        if (vm) {
+            SDL_FPoint p{};
+            const auto mask = SDL_GetMouseState(&p.x, &p.y);
+            if (SDL_GetMouseFocus() && SDL_PointInRectFloat(&p, &viewport)) {
+                const int buttons = (mask & SDL_BUTTON_LMASK ? 1 : 0) |
+                                    (mask & SDL_BUTTON_RMASK ? 2 : 0) |
+                                    (mask & SDL_BUTTON_MMASK ? 4 : 0);
+                vm->set_pointer(int((p.x-viewport.x)*vm->config.width/viewport.w),
+                                int((p.y-viewport.y)*vm->config.height/viewport.h),buttons);
+            } else vm->set_pointer(-1,-1,0);
+        }
+        if (!exploring()) return;
+        const auto keys = SDL_GetKeyboardState(nullptr);
+        uint16_t mask = 0;
+        if (SDL_GetKeyboardFocus() && !text_input_active) {
+            if (keys[SDL_SCANCODE_DOWN] || keys[SDL_SCANCODE_S]) mask |= 1 << 2;
+            if (keys[SDL_SCANCODE_LEFT] || keys[SDL_SCANCODE_A]) mask |= 1 << 4;
+            if (keys[SDL_SCANCODE_RIGHT] || keys[SDL_SCANCODE_D]) mask |= 1 << 6;
+            if (keys[SDL_SCANCODE_UP] || keys[SDL_SCANCODE_W]) mask |= 1 << 8;
+            if (keys[SDL_SCANCODE_Z] || keys[SDL_SCANCODE_RETURN] || keys[SDL_SCANCODE_SPACE]) mask |= 1 << 10;
+            if (keys[SDL_SCANCODE_X] || keys[SDL_SCANCODE_ESCAPE]) mask |= 1 << 11;
+            if (keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT]) mask |= 1 << 12;
+        }
+        scene->world.set_held_keys(mask);
+    }
     void tick(uint64_t time, bool held = false) {
         now = time;
         if (!branch) {
@@ -1346,6 +1375,7 @@ void run(const fs::path& game, bool test, bool quest, bool startup, int choice, 
     bool running = true;
     bool redraw = true;
     while (running) {
+        preview.sample_keys();
         preview.tick(SDL_GetTicks(), true);
         preview.sync_text_input(window.get());
         redraw |= preview.animated();
@@ -1359,6 +1389,7 @@ void run(const fs::path& game, bool test, bool quest, bool startup, int choice, 
         if (preview.animated()) {
             if (!SDL_WaitEventTimeout(&event, preview.next_frame_ms())) continue;
         } else check(SDL_WaitEvent(&event));
+        preview.sample_keys();
         preview.tick(SDL_GetTicks()); // a key can arrive after a long idle wait
         do {
             if (event.type == SDL_EVENT_QUIT) running = false;

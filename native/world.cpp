@@ -48,15 +48,60 @@ bool inside(const Map& m, Point p) {
     return p.x >= 0 && p.y >= 0 && uint32_t(p.x) < m.width && uint32_t(p.y) < m.height;
 }
 
-uint32_t blocked(const Map& m, const TileSet& set, Point p) {
+uint32_t effective_tile_bits(const Map& m, const TileSet& set, Point p) {
     for (auto layer = m.layers; layer > 0; --layer) {
-        auto bits = set.properties(m.tile(p.x, p.y, layer - 1));
-        if (bits & 0x200) continue;
-        // Whole-cell movement only. Require all four subcells on quarter tiles.
-        if (bits & 0x20) return (bits & 15) == 15 ? 0 : 15;
-        return bits & 15;
+        const auto tile = m.tile(p.x, p.y, layer - 1);
+        const auto bits = set.properties(tile);
+        if (!(bits & 0x200)) return bits;
+        // On the bottom layer (layer 0), auto-tile slot 0 (empty black void)
+        // honors its configured TileSetData flags[0] (often 0x0f = blocked).
+        if (layer == 1 && set.tile_index(tile) == 0) {
+            if (auto it = set.overrides.find(0); it != set.overrides.end())
+                return it->second & ~0x200u;
+            if (!set.flags.empty()) return set.flags[0] & ~0x200u;
+        }
     }
     return 0;
+}
+
+bool subcell_passable(const Map& m, const TileSet& set, int sx, int sy) {
+    if (sx < 0 || sy < 0) return false;
+    const Point tile{sx / 2, sy / 2};
+    if (!inside(m, tile)) return false;
+    const auto bits = effective_tile_bits(m, set, tile);
+    if (bits & 0x20) {
+        // WOLF 1/4-tile flags (0x20): bits 0..3 mark BLOCKED subcells
+        // in order BR=1, BL=2, TR=4, TL=8 (0x20=all passable, 0x2f=all blocked).
+        static constexpr unsigned block_bit[2][2] = {{8u, 4u}, {2u, 1u}};
+        return (bits & block_bit[sy & 1][sx & 1]) == 0;
+    }
+    return (bits & 15) != 15;
+}
+
+bool footprint_passable(const Map& m, const TileSet& set, Point half) {
+    return subcell_passable(m, set, half.x, half.y) &&
+           subcell_passable(m, set, half.x + 1, half.y) &&
+           subcell_passable(m, set, half.x, half.y + 1) &&
+           subcell_passable(m, set, half.x + 1, half.y + 1);
+}
+
+bool is_partial_quarter(const Map& m, const TileSet& set, Point p) {
+    const auto bits = effective_tile_bits(m, set, p);
+    return (bits & 0x20) && (bits & 15) != 0;
+}
+
+uint32_t tile_blocked(const Map& m, const TileSet& set, Point p, Point rem) {
+    const auto bits = effective_tile_bits(m, set, p);
+    if (bits & 0x20) {
+        if ((bits & 15) == 0) return 0;
+        if (rem == Point{}) return 15;
+        return footprint_passable(m, set, {2 * p.x + rem.x, 2 * p.y + rem.y}) ? 0 : 15;
+    }
+    return bits & 15;
+}
+
+uint32_t blocked(const Map& m, const TileSet& set, Point p) {
+    return tile_blocked(m, set, p, {});
 }
 } // namespace
 
@@ -172,8 +217,33 @@ int World::character_value(int id, int property) const {
     int direction = int(facing);
     auto half = player_half();
     auto pixels = player_pixels();
-    pixels.y -= jump_height();
-    if (id != -2) {
+    const Motion* route = &motion;
+    const Page* page = nullptr;
+    int altitude = jump_height();
+    pixels.y -= altitude;
+    if (id <= -3 && id >= -7) {
+        route = nullptr;
+        altitude = 0;
+        // Party slots use the same IDs as move routes. A gathered member
+        // shares the leader's position until its first trail cell exists.
+        const auto index = size_t(-3-id);
+        if (index >= followers.size() || followers[index].empty()) return -1;
+        if (auto pose = routed_follower(index)) {
+            route = &follower_motion.at(index).route;
+            half = pose->half;
+            point = {half.x/2,half.y/2};
+            pixels = pose->pixels;
+            direction = pose->direction;
+        } else if (index < trail.size()) {
+            half = trail[index];
+            point = {half.x/2,half.y/2};
+            pixels = {half.x*size/2,half.y*size/2};
+            const auto ahead = index ? trail[index-1] : player_half();
+            direction = ahead.x != half.x ? (ahead.x > half.x ? 6 : 4)
+                                          : (ahead.y > half.y ? 2 : 8);
+        }
+    } else if (id != -2) {
+        altitude = 0;
         if (id == -1) id = int(event_id);
         const auto& events = place.map.events;
         auto found = std::find_if(events.begin(), events.end(), [&](const auto& e) {
@@ -182,16 +252,29 @@ int World::character_value(int id, int property) const {
         if (id < 0) throw std::invalid_argument("Invalid character id");
         if (found == events.end()) return -1;
         point = {int(found->x), int(found->y)};
-        const auto pose = event_pose(*found,active_page(*found));
+        page = active_page(*found);
+        const auto pose = event_pose(*found, page);
         half = pose.half;
         pixels = pose.pixels;
         direction = pose.direction;
+        const auto it = event_motion.find(found->id);
+        route = it == event_motion.end() ? nullptr : &it->second;
+    }
+    // Position variables observe the tile reserved at the start of the
+    // current stride. Pixel queries continue to follow the moving sprite.
+    if (property <= 3 && route && route->next < route->actions.size()) {
+        const auto& action = route->actions[route->next];
+        if (action.code <= 7 && action.at <= clock && clock < action.end) {
+            half = action.target;
+            point = {half.x/2,half.y/2};
+        }
     }
     switch (property) {
     case 0: return point.x;
     case 1: return point.y;
     case 2: return half.x;
     case 3: return half.y;
+    case 4: return altitude;
     case 5: return direction;
     case 6: return pixels.x + size/2 - camera_origin().x;
     case 7: return pixels.y + size - camera_origin().y;
@@ -206,6 +289,14 @@ int World::character_value(int id, int property) const {
         }
         return 0;
     case 10: return id;
+    case 11: {
+        const auto cam = camera_origin();
+        const int sx = pixels.x - cam.x, sy = pixels.y - cam.y;
+        return sx + size > 0 && sx < config.width && sy + size > 0 && sy < config.height ? 1 : 0;
+    }
+    case 13: return page ? int(page->trigger) : 0;
+    case 14: return page ? int(page->range_x) : 0;
+    case 15: return page ? int(page->range_y) : 0;
     default: break;
     }
     throw std::invalid_argument("Unsupported character property");
@@ -300,23 +391,34 @@ bool World::can_move(Point from, Facing dir) const {
     auto to = adjacent(from, dir);
     auto reverse = Facing(10 - int(dir));
     const auto& m = place.map;
-    const auto from_block = blocked(m, set, from);
-    return inside(m, from) && can_stand(to) &&
-           (!(from_block & edge(dir)) || from_block == 15) &&
-           !(blocked(m, set, to) & edge(reverse));
+    if (!inside(m, from) || !inside(m, to)) return false;
+    const auto from_block = tile_blocked(m, set, from, motion.remainder);
+    const auto to_block = tile_blocked(m, set, to, motion.remainder);
+    if (to_block == 15) return false;
+    if (motion.remainder != Point{} && is_partial_quarter(m, set, from)) {
+        const Point mid_half{from.x + to.x + motion.remainder.x, from.y + to.y + motion.remainder.y};
+        if (!footprint_passable(m, set, mid_half)) return false;
+    }
+    for (const auto& event : m.events) {
+        if (event.x != uint32_t(to.x) || event.y != uint32_t(to.y)) continue;
+        if (const auto* page = active_page(event); page && solid_actor(event, *page)) return false;
+    }
+    return (!(from_block & edge(dir)) || from_block == 15) &&
+           !(to_block & edge(reverse));
 }
 
 bool World::route_passable(Point from, Point to, std::optional<Facing> dir, const Event* self,
                            uint64_t at, bool* player_contact) const {
     const Point start{from.x/2,from.y/2}, finish{to.x/2,to.y/2};
+    const Point from_rem{from.x % 2, from.y % 2}, to_rem{to.x % 2, to.y % 2};
     const auto& map = place.map;
     if (!inside(map,start) || !inside(map,finish)) return false;
     // Jumps test the landing tile without crossing a particular edge.
-    if (!dir && blocked(map,set,finish) == 15) return false;
+    if (!dir && tile_blocked(map, set, finish, to_rem) == 15) return false;
     if (dir && start != finish) {
-        const auto start_block = blocked(map, set, start);
+        const auto start_block = tile_blocked(map, set, start, from_rem);
         const bool leave_blocked = (start_block & edge(*dir)) && !(self == nullptr && start_block == 15);
-        if (leave_blocked || (blocked(map,set,finish) & edge(Facing(10-int(*dir))))) return false;
+        if (leave_blocked || (tile_blocked(map, set, finish, to_rem) & edge(Facing(10-int(*dir))))) return false;
     }
     // The sprite interpolates from its old position, but a concurrent route
     // reserves its next cell as each step starts. Actions are time ordered.
@@ -375,10 +477,40 @@ std::optional<uint8_t> World::path_step(const Event& event, Point from, Point go
     return std::nullopt;
 }
 
+bool World::half_stride(Facing dir) const {
+    // Sampled directions use the project's movement unit. Discrete commands
+    // without a held direction retain their one-tile stride.
+    return config.step_width == 1 && (held_keys & (1u << int(dir)));
+}
+
+bool World::can_half_step(Point from, Facing dir) const {
+    const auto to = adjacent(from,dir);
+    const auto& map = place.map;
+    if (!footprint_passable(map,set,to)) return false;
+    // Check both corners of the leading edge as it crosses a tile boundary.
+    const bool vertical = dir == Facing::up || dir == Facing::down;
+    for (int i = 0; i < 2; ++i) {
+        const int dx = vertical ? i : int(dir == Facing::right);
+        const int dy = vertical ? int(dir == Facing::down) : i;
+        const Point a{(from.x+dx)/2,(from.y+dy)/2}, b{(to.x+dx)/2,(to.y+dy)/2};
+        if (a == b) continue;
+        if ((!is_partial_quarter(map,set,a) && (blocked(map,set,a) & edge(dir))) ||
+            (!is_partial_quarter(map,set,b) && (blocked(map,set,b) & edge(Facing(10-int(dir)))))) return false;
+    }
+    for (const auto& e : map.events) {
+        const auto* page = active_page(e);
+        if (!page || !solid_actor(e,*page)) continue;
+        const auto p = event_pose(e,page).half;
+        if (std::abs(to.x-p.x) < 2 && std::abs(to.y-p.y) < 2) return false;
+    }
+    return true;
+}
+
 int World::step_frames() const {
     const int rate = config.hero_speeds.at(motion.speed);
-    // The manual move is a full tile. Game.dat rates are quarter-pixels per frame.
-    return rate > 0 ? (4 * config.tile_size + rate - 1) / rate : 10;
+    const int units = half_stride(facing) ? 1 : 2;
+    // Game.dat rates are quarter-pixels per frame.
+    return rate > 0 ? (2 * units * config.tile_size + rate - 1) / rate : 5 * units;
 }
 
 bool World::player_moving() const {
@@ -397,15 +529,18 @@ bool World::step(Facing dir) {
     if (continuous() && control < 2) feed_key(int(dir));
     if (control) return false;
     facing = dir;
-    if (!can_move(player, dir)) {
+    const auto from = player_half();
+    const bool half = half_stride(dir);
+    if (!(half ? can_half_step(from,dir) : can_move(player,dir))) {
         touch_event(adjacent(player,dir),std::nullopt);
         return false;
     }
     // Independent routes retain their endpoint until normal following resumes.
-    const Point next = adjacent(player, dir);
+    auto next = adjacent(from,dir);
+    if (!half) next = adjacent(next,dir);
     if (party_sync) {
-        const int dx = (next.x - player.x) * 2;
-        const int dy = (next.y - player.y) * 2;
+        const int dx = next.x - from.x;
+        const int dy = next.y - from.y;
         const int facing_code = dir == Facing::down ? 2 : dir == Facing::left ? 4
                               : dir == Facing::right ? 6 : 8;
         for (size_t i = 0; i < followers.size(); ++i) {
@@ -421,10 +556,75 @@ bool World::step(Facing dir) {
             const auto& route = entry.second.route;
             return !route.repeat && route.end <= clock;
         });
-        trail.insert(trail.begin(),player);
+        trail.insert(trail.begin(),from);
         if (trail.size() > followers.size()+1) trail.resize(followers.size()+1);
     }
-    player = next;
+    player = {next.x/2,next.y/2};
+    motion.remainder = {next.x%2,next.y%2};
+    step_end = clock + uint64_t(step_frames()) * 1000;
+    return true;
+}
+
+bool World::step_diagonal(Facing horizontal, Facing vertical) {
+    if (config.move_directions != 8) return step(vertical) || step(horizontal);
+    if (!can_walk() || motion.end > clock) return false;
+    const int h_ctrl = key_control.at(size_t(horizontal));
+    const int v_ctrl = key_control.at(size_t(vertical));
+    if (continuous()) {
+        if (h_ctrl < 2) feed_key(int(horizontal));
+        if (v_ctrl < 2) feed_key(int(vertical));
+    }
+    if (h_ctrl && v_ctrl) return false;
+    if (h_ctrl) return step(vertical);
+    if (v_ctrl) return step(horizontal);
+    facing = vertical;
+    const auto from = player_half();
+    const bool half = config.step_width == 1 &&
+                      ((held_keys & (1u << int(horizontal))) || (held_keys & (1u << int(vertical))));
+    bool clear = false;
+    Point next{};
+    if (half) {
+        const auto across = adjacent(from, horizontal);
+        const auto vert_p = adjacent(from, vertical);
+        next = adjacent(across, vertical);
+        clear = can_half_step(from, horizontal) && can_half_step(from, vertical) &&
+                can_half_step(across, vertical) && can_half_step(vert_p, horizontal);
+    } else {
+        const auto across = adjacent(player, horizontal);
+        const auto vert_p = adjacent(player, vertical);
+        clear = can_move(player, horizontal) && can_move(player, vertical) &&
+                can_move(across, vertical) && can_move(vert_p, horizontal);
+        next = adjacent(adjacent(adjacent(adjacent(from, horizontal), horizontal), vertical), vertical);
+    }
+    if (!clear) {
+        // Wall-slide along an unobstructed cardinal axis if diagonal corner is blocked.
+        if (half ? can_half_step(from, vertical) : can_move(player, vertical)) return step(vertical);
+        if (half ? can_half_step(from, horizontal) : can_move(player, horizontal)) return step(horizontal);
+        touch_event(adjacent(player, vertical), std::nullopt);
+        return false;
+    }
+    if (party_sync) {
+        const int dx = next.x - from.x;
+        const int dy = next.y - from.y;
+        const int facing_code = vertical == Facing::down ? 2 : 8;
+        for (size_t i = 0; i < followers.size(); ++i) {
+            if (followers[i].empty()) continue;
+            auto& member = follower_motion[i];
+            if (member.route.end > clock) continue;
+            member.half.x += dx;
+            member.half.y += dy;
+            member.route.direction = facing_code;
+        }
+    } else if (following) {
+        std::erase_if(follower_motion,[&](const auto& entry){
+            const auto& route = entry.second.route;
+            return !route.repeat && route.end <= clock;
+        });
+        trail.insert(trail.begin(),from);
+        if (trail.size() > followers.size()+1) trail.resize(followers.size()+1);
+    }
+    player = {next.x/2,next.y/2};
+    motion.remainder = {next.x%2,next.y%2};
     step_end = clock + uint64_t(step_frames()) * 1000;
     return true;
 }
@@ -489,7 +689,7 @@ void World::resume() {
         cancel_option.reset();
         selection = 0;
     }
-    unsigned budget = 10000;
+    unsigned budget = 500000;
     run_commands(budget);
 }
 
@@ -563,26 +763,28 @@ bool World::start_automatic_event() {
     return true;
 }
 
-bool World::apply_transfer(const Args& a) {
+bool World::apply_transfer(const Args& a, std::optional<PlayerTransfer>& player_transfer) {
     // Newer maps can append a sixth field. Only its default is known.
     const int flags = a.size() >= 5 ? a[4] : 0;
     if (a.size() < 4 || a.size() > 6 ||
         (a.size() == 6 && a[5] != 0)) {
         return false;
     }
-    int tx = 0, ty = 0, map_id = -1;
+    int who = a[0], tx = 0, ty = 0, map_id = -1;
     try {
+        if (a[0] >= 1000000) who = value(a[0]);
         tx = value(a[1]);
         ty = value(a[2]);
-        if (a[0] == -1)
+        if (who == -1)
             map_id = a[3] == -1 ? place.map_id : value(a[3]);
     } catch (const std::invalid_argument&) {
         return false;
     }
-    if (a[0] != -1) {
+    if (who != -1) {
         // For a map event the destination is local to this map. -2
         // denotes the executing event. This does not reset the camera.
-        const auto id = a[0] == -2 ? event_id : uint32_t(a[0]);
+        if (who < -2) return false;
+        const auto id = who == -2 ? event_id : uint32_t(who);
         auto& events = place.map.events;
         auto found = std::find_if(events.begin(), events.end(),
                                   [id](const auto& e){ return e.id == id; });
@@ -590,11 +792,14 @@ bool World::apply_transfer(const Args& a) {
         const int transition_opt = flags >> 4;
         const uint32_t units = precise ? 2 : 1;
         const auto x = uint32_t(tx), y = uint32_t(ty);
-        if (found == events.end() || (flags & 0x0e) != 0 ||
+        if ((flags & 0x0e) != 0 ||
             transition_opt < -1 || transition_opt > 3 ||
             x >= place.map.width*units || y >= place.map.height*units) {
             return false;
         }
+        // An explicit event ID can outlive its target in an edited map.
+        // A missing self-reference is still an invalid execution context.
+        if (found == events.end()) return who >= 0;
         event_motion.erase(id);
         found->x = x/units;
         found->y = y/units;
@@ -611,10 +816,16 @@ bool World::apply_transfer(const Args& a) {
     if ((flags & 0x0e) != 0 || transition_opt < -1 || transition_opt > 3) {
         return false;
     }
-    const bool precise = (flags & 1) != 0;
     if (tx < 0 || ty < 0 || map_id < 0) {
         return false;
     }
+    player_transfer = PlayerTransfer{tx, ty, map_id, flags};
+    return true;
+}
+
+bool World::transfer_player(PlayerTransfer target) {
+    const auto [tx, ty, map_id, flags] = target;
+    const bool precise = (flags & 1) != 0;
     const int tile_x = precise ? tx / 2 : tx;
     const int tile_y = precise ? ty / 2 : ty;
     auto next = transfer(data, {-1, tile_x, tile_y, map_id});
@@ -629,6 +840,7 @@ bool World::apply_transfer(const Args& a) {
         if (!frames.empty() && frames.front().origin_map.empty())
             frames.front().origin_map = place.name;
         erased_events.clear();
+        legacy_page_tick.reset();
         set.overrides.clear();
     } else if (on_map() && next.map.width == place.map.width &&
                next.map.height == place.map.height && next.map.layers == place.map.layers &&
@@ -672,6 +884,7 @@ bool World::apply_transfer(const Args& a) {
 
 void World::run_commands(unsigned& budget, Parallel* task) {
     if (text_input) return;
+    capture_legacy_pages();
     struct ParallelGuard {
         bool& slot;
         bool prev;
@@ -679,6 +892,7 @@ void World::run_commands(unsigned& budget, Parallel* task) {
     } parallel_guard{executing_parallel, executing_parallel};
     executing_parallel = task != nullptr;
     while (!frames.empty() || (!task && start_automatic_event())) {
+        capture_legacy_pages();
         auto& frame = frames.back();
         if (frame.pc == frame.program.size() || !frame.program[frame.pc].opcode) {
             if (frame.repeats == -1 || frame.repeats > 1) {
@@ -703,10 +917,16 @@ void World::run_commands(unsigned& budget, Parallel* task) {
         // indentation after a block closes; Game.exe still executes them.
         const bool deeper_plain = cmd.indent > frame.indent && !block_opcode;
         if (!budget || frames.size() > max_frames || cmd.indent < frame.indent ||
-            (cmd.indent > frame.indent && !deeper_plain) ||
-            (task && (cmd.opcode == 101 || cmd.opcode == 102))) {
+            (cmd.indent > frame.indent && !deeper_plain)) {
             unsupported = cmd.opcode;
             return;
+        }
+        if (task && (cmd.opcode == 101 || cmd.opcode == 102)) {
+            if (foreground_busy || !message.empty() || !options.empty()) {
+                // Foreground dialogue/choice is active; yield until it clears.
+                wake = clock + 1000;
+                return;
+            }
         }
         --budget;
         if (cmd.opcode == 102) {
@@ -738,7 +958,7 @@ void World::run_commands(unsigned& budget, Parallel* task) {
             continue;
         }
         if (opcode == 174 || opcode == 175) {
-            if (task || !cmd.args.empty() || !cmd.texts.empty() || cmd.route) {
+            if (!cmd.args.empty() || !cmd.texts.empty() || cmd.route) {
                 unsupported = opcode;
                 return;
             }
@@ -757,16 +977,18 @@ void World::run_commands(unsigned& budget, Parallel* task) {
             continue;
         }
         if (opcode == 130) {
-            if (task && !cmd.args.empty() && cmd.args[0] == -1) {
-                if (cmd.args.size() < 4 || cmd.args.size() > 6 ||
-                    (cmd.args.size() == 6 && cmd.args[5] != 0)) {
-                    unsupported = opcode;
-                    return;
-                }
-                pending_transfer = cmd.args;
+            // Resolve all operands in the caller's variable scope, but only
+            // replace the map after the parallel task has returned its stack.
+            std::optional<PlayerTransfer> pending;
+            if (!apply_transfer(cmd.args, pending)) {
+                unsupported = opcode;
                 return;
             }
-            if (!apply_transfer(cmd.args)) {
+            if (pending && task) {
+                pending_transfer = pending;
+                return;
+            }
+            if (pending && !transfer_player(*pending)) {
                 unsupported = opcode;
                 return;
             }
@@ -785,36 +1007,63 @@ void World::run_commands(unsigned& budget, Parallel* task) {
 }
 
 void World::arrive(Point from) {
-    touch_event(player,from);
+    arrive_half({2*from.x+motion.remainder.x,2*from.y+motion.remainder.y});
+}
+
+void World::arrive_half(Point from_half) {
+    touch_event(player,from_half);
 }
 
 void World::touch_event(Point target, std::optional<Point> from) {
     if (stopped()) return;
     if (talking()) return; // do not replace the blocking interpreter during 230
     if (!inside(place.map,target)) return;
-    for (const auto& e : place.map.events) {
+    const Event* range_event = nullptr;
+    const Event* floor_event = nullptr;
+    const Point target_half{2*target.x + motion.remainder.x, 2*target.y + motion.remainder.y};
+    for (auto it = place.map.events.rbegin(); it != place.map.events.rend(); ++it) {
+        const auto& e = *it;
         const auto* active = active_page(e);
         if (!active || (active->trigger != 3 && active->trigger != 4)) continue;
         const auto& page = *active;
         const auto half = event_pose(e,page).half;
         const int height = (page.route.settings[4] & 0x20) ? 1 : 0;
-        auto covers = [&](Point p) {
-            const int py = 2*p.y + motion.remainder.y;
-            return std::abs(2*p.x + motion.remainder.x - half.x) <= page.range_x + (from ? 0 : 1) &&
+        auto covers = [&](Point p, Point offset) {
+            const int py = 2*p.y + offset.y;
+            return std::abs(2*p.x + offset.x - half.x) <= page.range_x + (from ? 0 : 1) &&
                    py >= half.y - page.range_y - height && py <= half.y + page.range_y;
         };
-        if (!covers(target)) continue;
         if (from) {
-            if (page.trigger == 3 || !covers(*from)) return trigger(e);
+            // Forced half-steps can leave a persistent offset during full-tile
+            // walking. Keep precise contacts first (preferring exact-anchor
+            // events over wide range_x/range_y zones), then try the occupied
+            // tile for grid-aligned floor events. Never widen a blocked attempt.
+            const bool precise = covers(target,motion.remainder);
+            const bool grid = motion.remainder != Point{} && !(half.x % 2 || half.y % 2) &&
+                              !solid_actor(e,page);
+            if (!precise && !(grid && covers(target,{}))) continue;
+            const Point old{from->x/2,from->y/2};
+            const Point old_rem{from->x%2,from->y%2};
+            if (page.trigger == 4 && (covers(old,old_rem) ||
+                                     (grid && covers(old,{})))) continue;
+            if (precise) {
+                if (half == target_half) return trigger(e);
+                if (!range_event) range_event = &e;
+            } else if (!floor_event) floor_event = &e;
         } else {
+            if (!covers(target,motion.remainder)) continue;
             // A through event on a wall or blocked edge can be touched from
             // the front. A passable floor trigger must wait for entry.
             const Point tile{int(e.x),int(e.y)};
             if (solid_actor(e,page) || tile == target ||
-                (inside(place.map,tile) && blocked(place.map,set,tile) == 15))
-                return trigger(e);
+                (inside(place.map,tile) && blocked(place.map,set,tile) == 15)) {
+                if (half == target_half) return trigger(e);
+                if (!range_event) range_event = &e;
+            }
         }
     }
+    if (range_event) return trigger(*range_event);
+    if (floor_event) trigger(*floor_event);
 }
 
 void World::cancel_choice() {

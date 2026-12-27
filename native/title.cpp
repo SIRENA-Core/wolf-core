@@ -121,12 +121,21 @@ fs::path resolve_asset(const fs::path& root, const fs::path& relative) {
 }
 }
 
+namespace {
+std::string ascii_lower(std::string s) {
+    for (auto& ch : s)
+        if (ch >= 'A' && ch <= 'Z') ch = char(ch - 'A' + 'a');
+    return s;
+}
+} // namespace
+
 fs::path asset(const fs::path& data, std::string name, const char* suffix) {
     std::replace(name.begin(), name.end(), '\\', '/');
     if (name.find(':') != std::string::npos || name.find('\0') != std::string::npos)
         throw std::runtime_error("Invalid resource name: " + name);
     const fs::path relative(std::u8string(name.begin(), name.end()));
-    if (relative.has_root_path() || relative.extension() != suffix ||
+    if (relative.has_root_path() ||
+        ascii_lower(relative.extension().string()) != ascii_lower(suffix) ||
         std::find(relative.begin(), relative.end(), "..") != relative.end())
         throw std::runtime_error("Invalid relative asset path");
     const auto root = fs::canonical(data);
@@ -137,15 +146,20 @@ fs::path asset(const fs::path& data, std::string name, const char* suffix) {
 }
 
 fs::path audio_asset(const fs::path& data, const std::string& name) {
-    const char* suffix = name.ends_with(".mp3") ? ".mp3"
-                       : name.ends_with(".wav") ? ".wav"
-                       : name.ends_with(".mid") ? ".mid"
+    const auto low = ascii_lower(name);
+    const char* suffix = low.ends_with(".mp3") ? ".mp3"
+                       : low.ends_with(".wav") ? ".wav"
+                       : low.ends_with(".mid") ? ".mid"
                        : ".ogg";
     return asset(data, name, suffix);
 }
 
 fs::path picture_asset(const fs::path& data, const std::string& name) {
-    const char* suffix = name.ends_with(".jpg") ? ".jpg" : name.ends_with(".jpeg") ? ".jpeg" : ".png";
+    const auto low = ascii_lower(name);
+    const char* suffix = low.ends_with(".jpg") ? ".jpg"
+                       : low.ends_with(".jpeg") ? ".jpeg"
+                       : low.ends_with(".bmp") ? ".bmp"
+                       : ".png";
     return asset(data, name, suffix);
 }
 
@@ -1198,10 +1212,15 @@ bool World::title_picture(const Command& cmd) {
                 if (h < 0) { layer.y += h; h = -h; }
                 w = std::max(1, w);
                 h = std::max(1, h);
-            } else if (w < 0 || h < 0 || int64_t(w)*h > 16000000 ||
-                       ((!w || !h) && proc.kind == ProceduralWindow::Kind::none)) return false;
+            } else {
+                if (w < -16000 || h < -16000 || w > 16000 || h > 16000) return false;
+                w = std::max(0, w);
+                h = std::max(0, h);
+                if (int64_t(w) * h > 16000000) return false;
+            }
             layer.window_width = w;
             layer.window_height = h;
+            layer.simple_window = true;
             layer.image_width = w;
             layer.image_height = h;
             layer.columns = layer.rows = 1;
@@ -1504,10 +1523,12 @@ Title World::restart_title() && {
 Title World::load_title() {
     db = GameData(data);
     const auto startup = read_startup(data, db.system);
-    place.name = startup.map;
+    // Transfers use the resolved filename as the map self-variable key.
+    const auto path = asset(data, startup.map, ".mps");
+    place.name = utf8(path.filename());
     place.map_id = startup.map_id;
     player = {startup.x, startup.y};
-    place.map = read_map(asset(data, startup.map, ".mps"));
+    place.map = read_map(path);
     const auto& map = place.map;
     set = read_tileset(data, map.tileset);
     if (uint32_t(startup.x) >= map.width || uint32_t(startup.y) >= map.height)

@@ -21,7 +21,7 @@ void check(bool ok) {
 }
 
 void validate_image(int w, int h) {
-    if (w <= 0 || h <= 0 || w > 4096 || h > 8192 || int64_t(w) * h > 8 * 1024 * 1024)
+    if (!valid_texture_size(w,h))
         throw std::runtime_error("Picture exceeds image budget");
 }
 
@@ -107,7 +107,7 @@ Scene::Scene(SDL_Renderer* r, fs::path data, Destination start)
 SDL_Texture* Scene::texture(const std::string& name) {
     auto found = textures.find(name);
     if (found != textures.end()) return found->second.get();
-    auto file = asset(world.data, name, ".png");
+    auto file = picture_asset(world.data, name);
     auto pixels = load_image_surface(file);
     Texture t(SDL_CreateTextureFromSurface(renderer, pixels.get()), SDL_DestroyTexture);
     check(t != nullptr);
