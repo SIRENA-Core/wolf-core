@@ -33,6 +33,10 @@ $env:WOLF_SAMPLE = 'D:\Games\WolfSample'
 
 桌面工具接受散装目录或支持的 `Data.wolf`。依赖版本及 SHA-256 固定在 [CMakeLists.txt](CMakeLists.txt)。离线构建可在 `build/downloads/` 放入对应的 `lz4.zip`、`json.zip`、`sdl.zip`、`ttf.zip`、`stb.zip` 和 `dr_libs.zip`。非 Windows 平台构建预览器需自行提供 SDL3 和 SDL3_ttf。
 
+## 发布核心库
+
+推送独立的 `v主版本.次版本.修订号` 标签时，[发布工作流](.github/workflows/release.yml) 构建 Windows x64 的 MSVC Release 静态库，发布 `wolf-core-windows-x64.zip` 及 SHA-256。包内有三个公共头文件、`wolf_core.lib`、`wolf_lz4.lib` 和许可文本。使用该包时需同时链接两个库，其他平台建议用 CMake 从源码构建。Android 模块按子模块提交构建，不依赖核心发布标签。
+
 ## 验证
 
 Python 3.11+ 和 uv 用于测试。以下样本变量仅适用于官方 3.739 样例、《狂父》汉化 v2.01 和 LiEat 英文 1.06。缺少某个样本时可以省略对应变量，按测试输出区分通过和跳过。
