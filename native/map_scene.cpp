@@ -77,8 +77,12 @@ void MapScene::step(Facing dir, uint64_t now) {
     previous = world.player_half();
     moving = world.step(dir);
     if (moving) {
-        started = now;
         movement_ms = uint64_t(world.step_frames()) * 1000 / 60;
+        const uint64_t carry = (last_finished_at == now && movement_ms > 1)
+            ? std::min(last_overshoot, movement_ms / 2) : 0;
+        started = now - carry;
+        last_finished_at = 0;
+        last_overshoot = 0;
         stride = 2 - stride;
     }
 }
@@ -88,8 +92,12 @@ void MapScene::step_diagonal(Facing horizontal, Facing vertical, uint64_t now) {
     previous = world.player_half();
     moving = world.step_diagonal(horizontal, vertical);
     if (moving) {
-        started = now;
         movement_ms = uint64_t(world.step_frames()) * 1000 / 60;
+        const uint64_t carry = (last_finished_at == now && movement_ms > 1)
+            ? std::min(last_overshoot, movement_ms / 2) : 0;
+        started = now - carry;
+        last_finished_at = 0;
+        last_overshoot = 0;
         stride = 2 - stride;
     }
 }
@@ -97,6 +105,8 @@ void MapScene::step_diagonal(Facing horizontal, Facing vertical, uint64_t now) {
 void MapScene::update(uint64_t now) {
     world.update(now);
     if (moving && now - started >= movement_ms) {
+        last_finished_at = now;
+        last_overshoot = (now - started) - movement_ms;
         moving = false;
         world.arrive_half(previous);
     }

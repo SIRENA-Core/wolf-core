@@ -16,6 +16,8 @@ class MapScene {
     Point previous{};
     uint64_t started = 0;
     uint64_t movement_ms = 0;
+    uint64_t last_finished_at = 0;
+    uint64_t last_overshoot = 0;
     int stride = 0;
     bool moving = false;
     std::optional<Point> base_size;

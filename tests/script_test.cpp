@@ -3465,6 +3465,43 @@ role)"}}
         require(v.unsupported == 121);
     }
 
+    // Continuous manual walking carries over step-boundary overshoot so tile transitions stay smooth.
+    {
+        struct ProbeScene : MapScene {
+            using MapScene::MapScene;
+            Point dimensions(const std::string&) override { return {32, 32}; }
+            void blit(const std::string&, int, int, int, int, int, int, uint8_t, float) override {}
+        };
+        const auto sdir = root / "Data";
+        Map sm{};
+        sm.width = 10; sm.height = 10; sm.layers = 1;
+        sm.tiles.assign(100, 1);
+        ProbeScene sc(sdir, Destination{"smooth", 5, 5, sm, 0});
+        sc.world.set.flags.assign(4, 0);
+        sc.world.attach_clock(1000);
+        const uint64_t step_ms = uint64_t(sc.world.step_frames()) * 1000 / 60;
+        require(step_ms > 16);
+        sc.step(Facing::left, 1000);
+        require(sc.walking());
+        // Overshoot the first tile by 6 ms, then immediately step again on the same frame.
+        sc.update(1000 + step_ms + 6);
+        require(!sc.walking());
+        sc.step(Facing::left, 1000 + step_ms + 6);
+        require(sc.walking());
+        // With 6 ms carried over, the second step finishes at 1000 + 2 * step_ms (not +6 ms later).
+        sc.update(1000 + 2 * step_ms - 1);
+        require(sc.walking());
+        sc.update(1000 + 2 * step_ms);
+        require(!sc.walking());
+        // A non-contiguous later step does not carry over stale overshoot.
+        sc.step(Facing::left, 1000 + 2 * step_ms + 50);
+        require(sc.walking());
+        sc.update(1000 + 3 * step_ms + 49);
+        require(sc.walking());
+        sc.update(1000 + 3 * step_ms + 50);
+        require(!sc.walking());
+    }
+
 }
 int run_save_cli(const std::string& mode, const fs::path& game, const fs::path& save_dir) {
     const fs::path data = game / "Data";
