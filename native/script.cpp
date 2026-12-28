@@ -3058,13 +3058,14 @@ bool World::database(const Command& cmd) {
     if (row < 0 || col < 0 || size_t(col) >= t->fields.size()) return false;
     const auto key = t->fields[col];
     if (size_t(row) >= t->numbers.size()) {
-        // Unallocated mutable rows use the same defaults as a row reset.
+        // Unallocated mutable rows and numeric user DB reads use project
+        // defaults. System table lookups and writes stay strict.
         if (read && !fixed && key >= 2000) {
             if (value_address <= 0) return true;
             auto* dest = string_variable(value_address);
             return dest && assign_text(*dest, {}, op);
         }
-        if (read && !fixed && key < 2000 && t->defaults.size() == t->fields.size()) {
+        if (read && family != 0x100 && key < 2000 && t->defaults.size() == t->fields.size()) {
             if (value_address <= 0) return true;
             auto* dest = variable(value_address);
             return dest && assign(*dest, t->defaults[col], op);
