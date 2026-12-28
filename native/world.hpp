@@ -312,7 +312,7 @@ private:
     Point route_pixels(const Motion& state, Point half, bool hero) const;
     int route_pattern(const Motion& state, int fallback) const;
     int route_height(const Motion& state) const;
-    bool solid_actor(const Event& event, const Page& page) const;
+    bool solid_actor(const Event& event, const Page& page, bool for_event = false) const;
     bool half_stride(Facing dir) const;
     bool can_half_step(Point from, Facing dir) const;
     void touch_event(Point target, std::optional<Point> from_half);

@@ -366,15 +366,17 @@ bool World::overwrite_tiles(const Command& cmd) {
     return true;
 }
 
-bool World::solid_actor(const Event& event, const Page& page) const {
+bool World::solid_actor(const Event& event, const Page& page, bool for_event) const {
+    // A non-through map event can reserve a cell against another event
+    // even when its page has no sprite and allows the hero to walk onto it.
     const auto it = event_motion.find(event.id);
     if (it != event_motion.end() && it->second.page == size_t(&page-event.pages.data())) {
         const auto& state = it->second;
         if (state.through || (state.next < state.actions.size() &&
             state.actions[state.next].code == 21 && clock < state.actions[state.next].end)) return false;
-        return page.chip >= 0 || !(state.graphic ? *state.graphic : page.graphic).empty();
+        return for_event || page.chip >= 0 || !(state.graphic ? *state.graphic : page.graphic).empty();
     }
-    return !(page.route.settings[4] & 8) && (page.chip >= 0 || !page.graphic.empty());
+    return !(page.route.settings[4] & 8) && (for_event || page.chip >= 0 || !page.graphic.empty());
 }
 
 bool World::can_stand(Point p, bool include_events) const {
@@ -443,7 +445,7 @@ bool World::route_passable(Point from, Point to, std::optional<Facing> dir, cons
         }
         if (cell != to && (!routed || it->second.next >= it->second.actions.size())) continue;
         const auto* page = active_page(event);
-        if (!page || !solid_actor(event,*page)) continue;
+        if (!page || !solid_actor(event,*page,self != nullptr)) continue;
         if (routed && it->second.page == size_t(page-event.pages.data()))
             cell = occupied(it->second,cell);
         if (cell == to) return false;
