@@ -1320,10 +1320,15 @@ bool World::compile_route(const Motion& actor, const Event* event, uint8_t flags
 bool World::start_route(const Command& cmd) {
     if (cmd.args.size() != 1 || !cmd.route) return false;
     const auto flags = cmd.route->settings.back();
-    const auto& steps = cmd.route->steps;
     const bool repeat = flags & 1;
+    // Legacy editors use an empty repeating route to lock an actor's
+    // movement until an empty nonrepeating route replaces it. Represent
+    // this as a paced wait; the route remains a real pending action.
+    const bool empty_hold = repeat && cmd.route->steps.empty();
+    const std::vector<Step> hold_steps{{47,{1}}};
+    const auto& steps = empty_hold ? hold_steps : cmd.route->steps;
     if ((flags & ~7) || (repeat && (flags & 4)) || steps.size() > 4096) return false;
-    bool static_repeat = repeat;
+    bool static_repeat = repeat && !empty_hold;
     if (repeat) {
         for (const auto& step : steps) {
             const auto code = step.code;

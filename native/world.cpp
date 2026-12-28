@@ -522,7 +522,9 @@ bool World::player_moving() const {
 }
 
 bool World::step(Facing dir) {
-    if (!can_walk() || motion.end > clock) return false;
+    const bool route_hold = motion.repeat && motion.repeat_steps.size() == 1 &&
+        motion.repeat_steps.front().code == 47;
+    if (!can_walk() || motion.end > clock || route_hold) return false;
     // Parallel events poll the direction even when the requested step
     // meets a wall. Mode 1 suppresses movement but still allows polling.
     const int control = key_control.at(size_t(dir));
@@ -567,7 +569,9 @@ bool World::step(Facing dir) {
 
 bool World::step_diagonal(Facing horizontal, Facing vertical) {
     if (config.move_directions != 8) return step(vertical) || step(horizontal);
-    if (!can_walk() || motion.end > clock) return false;
+    const bool route_hold = motion.repeat && motion.repeat_steps.size() == 1 &&
+        motion.repeat_steps.front().code == 47;
+    if (!can_walk() || motion.end > clock || route_hold) return false;
     const int h_ctrl = key_control.at(size_t(horizontal));
     const int v_ctrl = key_control.at(size_t(vertical));
     if (continuous()) {

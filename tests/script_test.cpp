@@ -595,6 +595,22 @@ role)"}}
         require(!spin.unsupported);
         spin.update(50);
         require(!spin.unsupported);
+        // Common-event menu toggles lock movement with an empty repeating
+        // route and release it with an empty one-shot route.
+        auto hold_route = w;
+        hold_route.place.map.layers = 1;
+        hold_route.place.map.tiles.assign(size_t(hold_route.place.map.width)*hold_route.place.map.height,0);
+        hold_route.set.flags.at(hold_route.set.tile_index(0)) = 0;
+        hold_route.place.map.events.front().pages.front().commands = {
+            {201,0,{-2},{},Route{{3,3,3,0,3,1},{}}}};
+        hold_route.interact();
+        require(!hold_route.unsupported);
+        hold_route.update(100);
+        require(!hold_route.step(Facing::right));
+        hold_route.place.map.events.front().pages.front().commands = {
+            {201,0,{-2},{},Route{{3,3,3,0,3,0},{}}}};
+        hold_route.interact();
+        require(!hold_route.unsupported && hold_route.step(Facing::right));
         // A repeating approach route (code 17, flags=1) starting when already on
         // the player's tile waits 1 frame and retries instead of failing op=201.
         auto chase_same = w;
