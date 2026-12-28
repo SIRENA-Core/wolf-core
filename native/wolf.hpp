@@ -300,6 +300,7 @@ struct Sound {
     int fade = 0;
     int seek_ms = 0;
     bool loop = true; // Direct BGM/BGS requests can specify one-shot playback.
+    int loop_start_ms = 0; // Explicit restart position for PCM music streams.
 };
 struct ScriptIssue {
     uint32_t common_id;

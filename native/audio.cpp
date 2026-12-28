@@ -4,6 +4,9 @@
 #define DR_MP3_IMPLEMENTATION
 #define DR_MP3_NO_STDIO
 #include <dr_mp3.h>
+#define DR_WAV_IMPLEMENTATION
+#define DR_WAV_NO_STDIO
+#include <dr_wav.h>
 #include <algorithm>
 #include <cmath>
 #include <fstream>
@@ -189,6 +192,10 @@ struct Audio::Track {
         void operator()(drmp3* track) const { drmp3_uninit(track); delete track; }
     };
     std::unique_ptr<drmp3,Mp3Closer> mp3;
+    struct WavCloser {
+        void operator()(drwav* wav) const { drwav_uninit(wav); delete wav; }
+    };
+    std::unique_ptr<drwav,WavCloser> wav;
     std::unique_ptr<MidiSynth> midi;
     Stream stream{nullptr, SDL_DestroyAudioStream};
     uint64_t fade_start = 0, fade_length = 0;
@@ -196,6 +203,7 @@ struct Audio::Track {
     bool fading_out = false;
     bool done = false;
     bool looping = true;
+    uint64_t loop_frame = 0;
     int frequency;
     int channels;
     Track(SDL_AudioDeviceID device, const fs::path& data, const std::string& name) : file(name) {
@@ -220,6 +228,13 @@ struct Audio::Track {
             mp3.reset(track.release());
             channels = int(mp3->channels);
             frequency = int(mp3->sampleRate);
+        } else if (extension == ".wav") {
+            auto track = std::make_unique<drwav>();
+            if (!drwav_init_memory(track.get(), bytes.data(), bytes.size(), nullptr))
+                throw std::runtime_error("Invalid WAV music stream");
+            wav.reset(track.release());
+            channels = int(wav->channels);
+            frequency = int(wav->sampleRate);
         } else {
             decoder.reset(stb_vorbis_open_memory(bytes.data(), int(size), nullptr, nullptr));
             if (!decoder) throw std::runtime_error("Invalid music stream");
@@ -241,6 +256,8 @@ struct Audio::Track {
         while (queued < frequency * channels * int(sizeof(float)) / 2) {
             auto read = [&] {
                 if (midi) return midi->render(samples, int(std::size(samples)) / 2, frequency);
+                if (wav) return int(drwav_read_pcm_frames_f32(wav.get(),
+                                                              std::size(samples)/channels,samples));
                 if (mp3) return int(drmp3_read_pcm_frames_f32(mp3.get(),
                                                               std::size(samples)/channels,samples));
                 return stb_vorbis_get_samples_float_interleaved(decoder.get(), channels,
@@ -254,8 +271,9 @@ struct Audio::Track {
             }
             if (!frames) {
                 const bool rewound = midi ? (midi->rewind(), true)
-                                   : mp3 ? drmp3_seek_to_pcm_frame(mp3.get(),0)
-                                         : stb_vorbis_seek_start(decoder.get());
+                                   : wav ? drwav_seek_to_pcm_frame(wav.get(), loop_frame)
+                                   : mp3 ? drmp3_seek_to_pcm_frame(mp3.get(), loop_frame)
+                                         : stb_vorbis_seek(decoder.get(), unsigned(loop_frame));
                 if (!rewound || !(frames = read())) throw std::runtime_error("Cannot loop music");
             }
             const int count = frames * channels * int(sizeof(float));
@@ -399,6 +417,7 @@ void Audio::play(const fs::path& data, const Sound& effect) {
             track = std::make_unique<Track>(device, data, effect.file);
         track->fading_out = false;
         track->looping = effect.loop;
+        track->loop_frame = uint64_t(effect.loop_start_ms) * uint64_t(track->frequency) / 1000;
         track->fade_start = clock;
         track->fade_length = uint64_t(effect.fade)*1000/60;
         track->goal = float(effect.volume)/100;

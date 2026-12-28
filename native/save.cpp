@@ -282,10 +282,11 @@ bool World::game_save(const Command& cmd) try {
         }
         // Optional WCS tail. A fade is visual only, the event is already
         // inactive. Older slots that end after the common variables still load.
-        if (!erased_events.empty()) {
+        if (!erased_events.empty() || motion.height_offset) {
             out.size(erased_events.size());
             for (const auto& entry : erased_events) out.word(entry.first);
         }
+        if (motion.height_offset) out.word(motion.height_offset);
         slot.state = std::move(out.bytes);
         if (!store_slot(key,std::move(slot))) return false;
         ++games_saved;
@@ -368,7 +369,12 @@ bool World::game_save(const Command& cmd) try {
         }
         size_t matches = 0;
         for (const auto& event : events) matches += restored.erased_events.contains(event.id);
-        if (matches != count || !r.bytes.empty()) return false;
+        if (matches != count) return false;
+        if (!r.bytes.empty()) {
+            restored.motion.height_offset = r.number();
+            if (restored.motion.height_offset < -32767 || restored.motion.height_offset > 32767 ||
+                !r.bytes.empty()) return false;
+        }
     }
     int loaded_playtime = -1, loaded_millis = 0;
     for (const auto& [address,v] : slot.numbers) {
