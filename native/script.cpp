@@ -3086,7 +3086,35 @@ bool World::database(const Command& cmd) {
             auto* dest = variable(value_address);
             return dest && assign(*dest, t->defaults[col], op);
         }
-        return false;
+        // Old projects use dynamically growing CDB scratch tables in menus.
+        // Allocate only valid legacy rows on an actual write, with project
+        // numeric defaults and empty string fields; fixed DBs stay read-only.
+        if (read || fixed || config.version >= 319 || row > 9999 ||
+            t->defaults.size() != t->fields.size()) return false;
+        size_t numeric_count = 0, string_count = 0;
+        for (auto field : t->fields) {
+            if (field >= 1000 && field < 1100) numeric_count = std::max(numeric_count,size_t(field-1000+1));
+            else if (field >= 2000 && field < 2100) string_count = std::max(string_count,size_t(field-2000+1));
+            else return false;
+        }
+        Args defaults(numeric_count,0), numbers;
+        std::vector<std::string> strings(string_count);
+        for (size_t i=0; i<t->fields.size(); ++i)
+            if (t->fields[i] < 2000) defaults[t->fields[i]-1000] = t->defaults[i];
+        numbers = defaults;
+        if (key >= 2000) {
+            if (literal) {
+                if (!assign_text(strings[key-2000],expand(cmd.texts.front()),op)) return false;
+            } else {
+                auto* str = string_variable(value_address);
+                if (!str || !assign_text(strings[key-2000],*str,op)) return false;
+            }
+        } else if (literal || !assign(numbers[key-1000],value(value_address),op)) return false;
+        t->numbers.resize(size_t(row)+1,defaults);
+        t->strings.resize(size_t(row)+1,std::vector<std::string>(string_count));
+        t->numbers[row] = std::move(numbers);
+        t->strings[row] = std::move(strings);
+        return true;
     }
     if (literal) {
         if (key < 2000 || size_t(key-2000) >= t->strings[row].size()) return false;

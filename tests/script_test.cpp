@@ -2605,7 +2605,7 @@ role)"}}
     run({{210,0,{500000,0x1000000,count}}, {101,0,{}, {R"(\v[0])"}}});
     require(w.message == "22" && w.player == Point{15,21} && !w.unsupported);
 
-    // Mutable DB out-of-row numeric reads return project defaults; writes stay strict.
+    // Mutable DB out-of-row numeric reads return project defaults; modern writes stay strict.
     {
         World dbtest(data, transfer(data,{-1,1,1,1}));
         dbtest.place.map.events = {event};
@@ -2624,6 +2624,17 @@ role)"}}
         };
         dbtest.interact();
         require(dbtest.unsupported == 250);
+        dbtest.dismiss();
+        dbtest.config.version = 0; // old Game.dat without explicit version
+        dbtest.place.map.events.front().pages.front().commands = {
+            {250,0,{5,oob_row,0,0,7}},
+            {250,0,{5,oob_row,0,0x1000,count}},
+            {101,0,{},{R"(\v[0])"}}
+        };
+        dbtest.interact();
+        require(!dbtest.unsupported && dbtest.message == "7" &&
+                dbtest.db.state[5].numbers.size() == size_t(oob_row)+1);
+        require(dbtest.db.state[5].numbers[oob_row-1][0] == dbtest.db.state[5].defaults[0]);
     }
 
     // String ops (122), string conditions (112), bitwise AND & string-to-int (121),
