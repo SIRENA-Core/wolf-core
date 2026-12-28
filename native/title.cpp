@@ -1088,7 +1088,8 @@ bool World::title_picture(const Command& cmd) {
             (range && a.size() < 15) ||
             a[3] || a[4] || (a.size() >= 12 && a[11])) return false;
         const int blend = (a[0] >> 8) & 15;
-        if (blend == 0 || blend == 1 || blend == 3) change.blend = blend;
+        // As with Show, Move may select normal, additive, subtractive or multiply.
+        if (blend >= 0 && blend <= 3) change.blend = blend;
         else if (blend != 15) return false;
         if (a[5] != unchanged) {
             const int pattern = value(a[5]);
