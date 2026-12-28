@@ -55,3 +55,7 @@ Runtime system variables update from the logical clock: `Sys28` is elapsed frame
 - `com.tyranor.runtime.extra.SETTINGS` (optional JSON `{"version":1,"values":{"sound":true,"quest":false}}`)
 
 The module never modifies game files; extracted archive caches live under `context.cacheDir/wolf-runtime/` and persistent saves live under `context.filesDir/wolf-saves/<fnv1a64(canonical_game_path)>/`.
+
+## Physical keyboard input
+
+Specific-key opcode 123 accepts WOLF keyboard codes 100–299, distinct from basic controls. Call world.set_keyboard_key(code, true) on key-down and world.set_keyboard_key(code, false) on key-up. The host maps platform keycodes to WOLF codes and releases keys when focus is lost. world.press(code) can satisfy a foreground wait and world.feed_key(code) can pulse a raw key for parallel polling. Arbitrary keyboard input in Android replay is not yet connected.

@@ -15,6 +15,36 @@ void require(bool ok, std::source_location location = std::source_location::curr
 }
 
 void test(const fs::path& root) {
+#ifdef _WIN32
+    // A valid archive path can exceed MAX_PATH even when each component
+    // is short.  It must remain accessible and removable without the
+    // embedding executable opting into long paths.
+    {
+        auto cache = fs::temp_directory_path() /
+            ("wolf-long-path-" + std::to_string(std::random_device{}()));
+        require(fs::create_directory(cache));
+        try {
+            auto deep = cache;
+            for (int i = 0; i < 8; ++i)
+                deep /= "asset-directory-with-a-long-name-" + std::to_string(i);
+            require(deep.native().size() > 260);
+            auto io = archive_io_path(deep / "asset.bin");
+            require(fs::create_directories(io.parent_path()));
+            { std::ofstream out(io, std::ios::binary); out << "WOLF"; require(bool(out)); }
+            std::ifstream in(io, std::ios::binary);
+            std::string contents;
+            in >> contents;
+            require(contents == "WOLF");
+            in.close();
+            require(fs::remove_all(archive_io_path(cache)) > 0);
+            require(!fs::exists(cache));
+        } catch (...) {
+            std::error_code ec;
+            fs::remove_all(archive_io_path(cache), ec);
+            throw;
+        }
+    }
+#endif
     // A false first branch must not leak its image into the selected block.
     std::vector<Table> system(14);
     system[12].numbers = {{11,22,33}, {99,88,77}};
@@ -2993,6 +3023,24 @@ role)"}}
         };
         gauge.interact();
         require(!gauge.unsupported && gauge.message == "hello_ret 0");
+        // Specific keyboard polling and waiting: basic Confirm and
+        // a different physical key cannot satisfy the requested key.
+        gauge.dismiss();
+        gauge.place.map.events.front().pages.front().commands = {
+            {123,0,{count,0x1101,135}},
+            {123,0,{count+1,0x1181,136}},
+            {101,0,{}, {R"(\v[0] \v[1])"}}
+        };
+        gauge.set_keyboard_key(135, true);
+        gauge.interact();
+        require(!gauge.unsupported && gauge.awaiting_key());
+        require(!gauge.key_wait_accepts(10) && !gauge.key_wait_accepts(135));
+        gauge.press(10);
+        require(gauge.awaiting_key());
+        gauge.set_keyboard_key(135, false);
+        gauge.set_keyboard_key(136, true);
+        require(!gauge.awaiting_key() && gauge.message == "135 136");
+        gauge.set_keyboard_key(136, false);
         // Returning call to a callee with result == -1 ignores writeback (Game.exe semantics).
         // Also verify ranged 121 skips string slots (1600005..1600009) and 250 col=-3 row name query.
         gauge.dismiss();

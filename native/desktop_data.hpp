@@ -1,6 +1,7 @@
 #pragma once
 
 #include "wolf.hpp"
+#include "archive_io_path.hpp"
 #include <fstream>
 #include <limits>
 #include <random>
@@ -24,7 +25,7 @@ class DesktopData {
     void cleanup() noexcept {
         if (scratch.empty()) return;
         std::error_code ec;
-        fs::remove_all(scratch, ec);
+        try { fs::remove_all(archive_io_path(scratch), ec); } catch (...) {}
     }
     void open(const fs::path& game) {
         directory = game / "Data";

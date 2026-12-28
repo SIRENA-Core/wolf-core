@@ -130,7 +130,8 @@ struct World {
                                     (key_wait->mask == 0x90 || key_wait->mask == 0xb0)));
     }
     bool key_wait_accepts(int key) const;
-    void press(int key); // WOLF keypad directions, confirm 10, cancel 11, sub 12
+    void press(int key); // WOLF basic or raw keyboard code (100..299)
+    void set_keyboard_key(int code, bool down); // host raw keyboard state, WOLF code 100..299
     void feed_key(int key); // pulse a key for parallel 123 polling on the next frame
     // Logical game pixels. Button bits are left=1, right=2, middle=4.
     void set_pointer(int x, int y, int buttons);
@@ -197,7 +198,7 @@ private:
         std::optional<uint32_t> caller_event{};
         bool call_boundary() const { return call || caller_event; }
     };
-    struct KeyWait { int destination, mask; };
+    struct KeyWait { int destination, mask, raw_key = 0; };
     struct TextInput { int destination, max_length; };
     std::optional<KeyWait> key_wait;
     std::optional<TextInput> text_input;
@@ -206,6 +207,7 @@ private:
     int input_key = 0;
     int queued_key = 0;
     uint16_t held_keys = 0;
+    std::array<bool, 200> keyboard_held{};
     int pointer_query_frame = -2;
     int pointer_frame = -1;
     int pending_buttons = 0, pointer_buttons = 0, pressed_buttons = 0;

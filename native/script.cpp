@@ -920,6 +920,20 @@ bool World::read_key(const Command& cmd) {
     auto* dest = variable(a[0]);
     if (!dest) return false;
     const int device = a[1] & 0xf00;
+    // Specific physical keyboard key (WOLF code 100..299).
+    // See https://silversecond.com/WolfRPGEditor/Help/04ev_keyinput.html
+    // Physical codes are not aliases of the basic direction/confirm controls.
+    if (device == 0x100 && (a[1] & 0x1000)) {
+        if (a.size() != 3 || (a[1] & ~0x1181)) return false;
+        const int code = value(a[2]);
+        if (code < 100 || code > 299) return false;
+        const bool down = input_key == code || keyboard_held[code - 100];
+        if (!down && (a[1] & 0x80))
+            key_wait = KeyWait{a[0], 0, code};
+        else
+            *dest = down ? code : 0;
+        return true;
+    }
     // Keyboard (0x100), Mouse (0x200), or Gamepad (0x300) non-waiting device poll.
     if (device == 0x100 || device == 0x200 || device == 0x300) {
         if (a[1] & 0x80) return false;
@@ -999,11 +1013,12 @@ bool World::submit_text(std::string text) {
 }
 
 bool World::key_wait_accepts(int key) const {
-    return key_wait && accepts_key(key_wait->mask, key) && key_control[key] < 2;
+    return key_wait && (key_wait->raw_key ? key == key_wait->raw_key :
+                      accepts_key(key_wait->mask, key) && key_control[key] < 2);
 }
 
 void World::press(int key) {
-    if (!key_wait || !accepts_key(key_wait->mask, key) || key_control[key] == 2) return;
+    if (!key_wait_accepts(key)) return;
     capture_legacy_pages();
     auto* dest = variable(key_wait->destination);
     key_wait.reset();
@@ -1015,10 +1030,15 @@ void World::press(int key) {
 }
 
 void World::feed_key(int key) {
-    if (key < 1 || key > 12 || key == 5) return;
+    if (!((key >= 1 && key <= 12 && key != 5) || (key >= 100 && key <= 299))) return;
     queued_key = key;
 }
 
+void World::set_keyboard_key(int code, bool down) {
+    if (code < 100 || code > 299) return;
+    keyboard_held[code - 100] = down;
+    if (down && key_wait_accepts(code)) press(code);
+}
 void World::set_held_keys(uint16_t mask) {
     held_keys = uint16_t(mask & 0x1fdeu);
 }
@@ -2069,8 +2089,16 @@ void World::parallel_frame(std::vector<ScriptIssue>& issues, unsigned& budget) {
 
 void World::run_parallel(Parallel& task, uint32_t owner, std::vector<ScriptIssue>& issues,
                          unsigned& budget) {
-    if (task.key_wait && (!accepts_key(task.key_wait->mask,input_key) || key_control[input_key] == 2))
-        return;
+    int wait_result = input_key;
+    if (task.key_wait) {
+        const int raw = task.key_wait->raw_key;
+        if (raw) {
+            if (input_key != raw && !keyboard_held[raw - 100]) return;
+            wait_result = raw;
+        } else if (!accepts_key(task.key_wait->mask, input_key) || key_control[input_key] == 2) {
+            return;
+        }
+    }
     task.wake = 0;
     foreground_busy = talking();
     in_parallel = true;
@@ -2081,7 +2109,7 @@ void World::run_parallel(Parallel& task, uint32_t owner, std::vector<ScriptIssue
     key_wait.swap(task.key_wait);
     if (key_wait) {
         // Resolve the destination in this task's map/common call context.
-        if (auto* dest = variable(key_wait->destination)) *dest = input_key;
+        if (auto* dest = variable(key_wait->destination)) *dest = wait_result;
         else unsupported = 123;
         key_wait.reset();
         check_automatic = true;

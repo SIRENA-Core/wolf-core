@@ -20,6 +20,8 @@
 
 > Android 玩家或宿主开发者请前往 **[Tyranor-Next-WOLF](https://github.com/SIRENA-Core/Tyranor-Next-WOLF)**（通过 Git 子模块锁定本仓库提交，单独构建本仓库无需检出 Android 工程）。
 
+Windows 归档展开采用规范化的长路径 I/O，同时保留原归档路径名及路径安全检查。核心支持 opcode 123 指定物理键轮询和等待（WOLF 键码 100–299），宿主须提供真实物理键状态映射；现有 Android TAS 尚未接入任意键码。
+
 ## 架构概览
 
 <picture>

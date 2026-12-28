@@ -1,4 +1,5 @@
 #include "wolf.hpp"
+#include "archive_io_path.hpp"
 
 #include <algorithm>
 #include <array>
@@ -848,10 +849,10 @@ std::vector<std::uint8_t> WolfArchive::read(std::string_view source_path) const 
 }
 
 void WolfArchive::extract_to(const fs::path& output) const {
-    fs::create_directories(output);
+    fs::create_directories(archive_io_path(output));
     std::unordered_set<std::string> written;
     for (const auto& entry : archive_entries) {
-        const auto destination = safe_output_path(output, entry.path);
+        const auto destination = archive_io_path(safe_output_path(output, entry.path));
         if (entry.directory) {
             fs::create_directories(destination);
             continue;
