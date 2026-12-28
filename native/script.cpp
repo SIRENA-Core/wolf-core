@@ -2200,11 +2200,15 @@ int World::random_inclusive(int a, int b) {
 
 bool World::calculate(const Command& cmd) {
     const auto& a = cmd.args;
-    if (a.size() == 5 && (a[3] & ~0x700) == 0x10000) {
-        // The final argument is an inclusive offset, not a count.
+    const bool range = a.size() == 5 && (a[3] & ~0x700) == 0x10000;
+    const bool range_scale = a.size() == 5 && (a[3] & ~1) == 0x13302;
+    if (range || range_scale) {
+        // The final argument is an inclusive offset, not a count. Real-mode
+        // scale multiplies every target by the same precomputed fraction.
         if (a[4] < 0 || a[4] >= 10000 || a[0] > std::numeric_limits<int>::max()-a[4]) return false;
         int result = value(a[1]);
-        if (!assign(result,value(a[2]),1)) return false;
+        const int rhs = value(a[2]);
+        if (range_scale ? rhs == 0 : !assign(result,rhs,1)) return false;
         // Stage all results so an invalid last address or arithmetic overflow
         // cannot leave the first part of the range modified.
         std::vector<std::pair<int*,int>> targets;
@@ -2216,7 +2220,13 @@ bool World::calculate(const Command& cmd) {
                 return false;
             }
             int next = *target;
-            if (!assign(next,result,(a[3] >> 8) & 7)) return false;
+            if (range_scale) {
+                double scaled = double(next) * (double(result) / double(rhs));
+                if (a[3] & 1) scaled = std::clamp(scaled, -999999.0, 999999.0);
+                else if (scaled < double(std::numeric_limits<int>::min()) ||
+                         scaled > double(std::numeric_limits<int>::max())) return false;
+                next = int(scaled);
+            } else if (!assign(next,result,(a[3] >> 8) & 7)) return false;
             targets.emplace_back(target,next);
         }
         for (auto [target,next] : targets) *target = next;

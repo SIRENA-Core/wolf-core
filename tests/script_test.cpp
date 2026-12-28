@@ -2514,6 +2514,21 @@ role)"}}
     run({{121,0,{count,11,2,0x10000,10000}}});
     require(w.unsupported == 121);
 
+    // Range + real-intermediate scale applies to both coordinates, including
+    // negative fractional results and leaving the following slot unchanged.
+    run({{121,0,{count,9,0,0}}, {121,0,{count+1,-7,0,0}},
+         {121,0,{count+2,77,0,0}}, {121,0,{count,250,1000,0x13302,1}},
+         {101,0,{}, {R"(\v[0] \v[1] \v[2])"}}});
+    require(!w.unsupported && w.message == "2 -1 77");
+    run({{121,0,{count,2,0,0}}, {121,0,{count+1,2000000000,0,4}},
+         {121,0,{count,2,1,0x13302,1}}});
+    require(w.unsupported == 121 && w.global_number(0) == 2 && w.global_number(1) == 2000000000);
+    run({{121,0,{count,2000000,0,4}}, {121,0,{count+1,-2000000,0,4}},
+         {121,0,{count,3,2,0x13303,1}}});
+    require(!w.unsupported && w.global_number(0) == 999999 && w.global_number(1) == -999999);
+    run({{121,0,{count,7,0,0}}, {121,0,{count+1,-9,0,0}},
+         {121,0,{count,1,0,0x13302,1}}});
+    require(w.unsupported == 121 && w.global_number(0) == 7 && w.global_number(1) == -9);
     // Independent worlds sharing only an isolated directory must recover the
     // same slot. A load must not return into the event which initiated it.
     const auto directory = fs::temp_directory_path() / ("wolf-vm-" + std::to_string(std::random_device{}()));
