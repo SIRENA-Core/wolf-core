@@ -158,7 +158,8 @@ public:
             c.source_index = p.commands.size();
             p.commands.push_back(std::move(c));
         }
-        take(5); // page metadata and shadow ID
+        take(4); // page metadata
+        p.shadow = byte();
         p.range_x = byte();
         p.range_y = byte();
         expect(0x7a);
@@ -201,7 +202,11 @@ Map read_map(const fs::path& path, bool full) {
     const auto cells = std::uint64_t(map.width) * map.height;
     const bool omitted_tiles = r.left() >= 4 &&
         little(data.data() + (data.size() - r.left())) == 0xffffffffu;
-    if (!cells || !map.layers || !r.left() ||
+    // Bound both tile storage (at most 64 MiB) and per-cell work such as
+    // pathfinding, including maps with no tile payload to check against.
+    constexpr uint32_t max_layers = 16;
+    constexpr auto max_cells = max_bytes / sizeof(uint32_t) / max_layers;
+    if (!cells || cells > max_cells || !map.layers || map.layers > max_layers || !r.left() ||
         (!omitted_tiles && cells > (r.left() - 1) / 4 / map.layers))
         r.fail("Invalid map dimensions");
     if (!full) return map;
