@@ -1199,7 +1199,7 @@ bool World::title_picture(const Command& cmd) {
             layer.y += camera.y;
         }
         if (layer.anchor > 4 || layer.blend > 3 ||
-            (layer.angle && type != 0 && type != 1) ||
+            (layer.angle && (type == 3 || type == 4)) ||
             (layer.blend == 3 && type == 2)) return false;
         if (type == 3 || type == 4) {
             int w = args.args[3], h = args.args[4];

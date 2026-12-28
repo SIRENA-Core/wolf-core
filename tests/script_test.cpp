@@ -259,6 +259,16 @@ void test(const fs::path& root) {
     require(stats.caption_width == 44 && stats.caption_height == 11 &&
             stats.rows_text[1].align == 2 && stats.rows_text[1].spacing == -1 &&
             stats.rows_text[1].size == 9 && stats.rows_text[1].y == -2);
+    // Text pictures are rasterized into the same textured layers as image pictures.
+    // Old WOLF projects use angle and RGB tone on their credit captions.
+    auto rotated = World::title_event(show,system,{{50,"rotated-caption",0,0,-1,{
+        {150,0,{32,23,60,1,1,1,255,10,10,100,100,0,33554432,0,0,200,100,100},{"credits"}}
+    }}});
+    auto rotated_world = World::choose_title(rotated,1);
+    require(!rotated_world.unsupported && rotated_world.layers().size() == 2);
+    const auto& rotated_text = rotated_world.layers().back();
+    require(rotated_text.angle == 100 && rotated_text.text == "credits" &&
+            rotated_text.tone == std::array<int,3>{200,100,100} && rotated_text.alpha(0) == 0);
     auto icons = World::title_event(show,system,{{50,"inline",0,0,-1,{
         {122,0,{1600007,0},{R"(\i[007]gem\I[12])"}},
         {150,0,{0x1020,22,0,1,1,1,255,0,0,100,0},{R"(\cself[7] x3)"}}
