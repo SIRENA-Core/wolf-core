@@ -2842,6 +2842,23 @@ role)"}}
         waiter.feed_key(10);
         waiter.advance_title(walk_frame+16);
         require(waiter.message == "10" && waiter.parallel_issues.empty());
+        // A key-wait parallel task may promote a choice at the exact
+        // current frame. Automatic-page checks must not discard it.
+        auto key_choice = walking;
+        key_choice.place.map.events.clear();
+        key_choice.db.common = {{68,"key choice",0,0,-1,{
+            {123,0,{1600000,192}}, {102,0,{2},{"return","take"}},
+            {401,0,{2}}, {121,1,{2000071,1,0,0}},
+            {401,0,{3}}, {121,1,{2000071,2,0,0}},
+            {499,0,{}}, {180,0,{60}}},3,count,0}};
+        key_choice.advance_title(walk_frame+14);
+        key_choice.feed_key(12);
+        key_choice.advance_title(walk_frame+14);
+        require(!key_choice.unsupported && key_choice.parallel_issues.empty() &&
+                key_choice.options.size() == 2 && key_choice.global_number(71) == 0);
+        key_choice.selection = 1;
+        key_choice.interact();
+        require(key_choice.global_number(71) == 2);
         auto changed = walking;
         activated.variables[0] = 1100000;
         activated.thresholds[0] = 1;

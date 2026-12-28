@@ -1469,23 +1469,25 @@ void World::advance_title(int elapsed, int key) {
     }
     wake_title_page();
     if (stopped()) return;
+    // A key-waiting parallel task may promote a new foreground dialogue or
+    // choice during pulse_parallel(). Preserve it until the next player input.
     if (parallel_title) {
         if (key > 0) queued_key = key;
         if (queued_key) pulse_parallel();
-        if (!unsupported && (check_automatic || reserved_common || !reserved_events.empty()))
+        if (!unsupported && !talking() && (check_automatic || reserved_common || !reserved_events.empty()))
             run_commands(budget);
         return;
     }
     if (!unsupported && !talking() && on_map() && (queued_key || reserved_common || !reserved_events.empty())) {
         if (queued_key) pulse_parallel();
-        if (check_automatic || reserved_common || !reserved_events.empty()) run_commands(budget);
+        if (!talking() && (check_automatic || reserved_common || !reserved_events.empty())) run_commands(budget);
     }
     if (stopped() || unsupported || !key) return;
     if (!talking()) {
         if (on_map()) {
             queued_key = key;
             pulse_parallel();
-            if (!unsupported && (check_automatic || reserved_common || !reserved_events.empty())) run_commands(budget);
+            if (!unsupported && !talking() && (check_automatic || reserved_common || !reserved_events.empty())) run_commands(budget);
         }
         return;
     }
