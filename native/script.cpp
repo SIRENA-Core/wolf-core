@@ -449,6 +449,11 @@ bool World::execute(const Command& cmd) {
                 }
             }
             return false;
+        case 178:
+            // Resume non-picture rendering. The VM currently always draws
+            // the live map (177 freeze is still unsupported), so resuming
+            // that default state is idempotent. Do not alter transition state.
+            return cmd.args.empty() && cmd.texts.empty();
         case 173: return erase_event(cmd);
         case 172:
             if (!cmd.args.empty()) return false;
@@ -534,8 +539,15 @@ bool World::set_string(const Command& cmd) {
         src_val = expand_variables(cmd.texts.front());
     } else if (rhs_kind == 1 || rhs_kind == 2) {
         if (a.size() < 3) return false;
-        const int src_addr = rhs_kind == 2 ? value(a[2]) : a[2];
-        src_var = string_variable(src_addr);
+        // Legacy WOLF emits the indirect-RHS form for a direct, typed
+        // database string reference. Do not parse its contents as a numeric
+        // pointer. Numeric references retain normal indirect-address semantics.
+        if (rhs_kind == 2 && a[2] >= 1000000000)
+            src_var = string_variable(a[2]);
+        if (!src_var) {
+            const int src_addr = rhs_kind == 2 ? value(a[2]) : a[2];
+            src_var = string_variable(src_addr);
+        }
         if (!src_var) return false;
         src_val = *src_var;
     } else if (rhs_kind == 3) {

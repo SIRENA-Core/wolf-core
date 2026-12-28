@@ -102,3 +102,5 @@ uv run --frozen python -m unittest discover -s tests -v
 
 - [宿主接入 API](docs/host-api.md) · [兼容矩阵](docs/compatibility-matrix.md) · [运行细节与探针示例](docs/runtime-notes.md) · [长期目标与验收记录](docs/compatibility-goal.md)
 - [更新记录](CHANGELOG.md) · [Apache-2.0 许可证](LICENSE) · [第三方声明](NOTICE.md) · [依赖与参考来源](THIRD_PARTY_NOTICES.md)
+
+Legacy compatibility: v2 database strings encoded as rhs kind 2 can resolve direct typed string cells; numeric address indirection is retained. Opcode 178 resumes already-active drawing; opcode 177 freeze remains unsupported.

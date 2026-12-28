@@ -3160,6 +3160,22 @@ role)"}}
         v.db.user[89].strings = {{"old"}};
         vrun({{122,0,{1089000000,0},{"dbtext"}}, {122,0,{3000001,0x500},{}}, {101,0,{}, {R"(\s[1])"}}});
         require(v.db.user[89].strings[0][0] == "dbtext");
+        // Legacy indirect RHS can carry a direct typed DB string address.
+        // A nonnumeric path must be read as text, while numeric pointer
+        // variables still resolve their target string normally.
+        vrun({{122,0,{1089000000,0},{"SystemGraphic/Window.png"}},
+              {122,0,{3000001,2,1089000000}},
+              {122,0,{3000002,0},{"pointer"}},
+              {121,0,{count,3000002,0,4}},
+              {122,0,{3000003,2,count}},
+              {101,0,{}, {R"(\s[1] \s[3])"}}});
+        require(!v.unsupported && v.message == "SystemGraphic/Window.png pointer");
+        // Resume when never frozen is a defined idempotent operation;
+        // subsequent event instructions execute, malformed commands fail.
+        vrun({{178,0,{}}, {101,0,{}, {"resumed"}}});
+        require(!v.unsupported && v.message == "resumed");
+        vrun({{178,0,{1}}});
+        require(v.unsupported == 178);
         // Two-argument key control form and faded SE stop are accepted.
         vrun({{126,0,{0x10000000,130}}, {140,0,{-224,60,0,0}}, {101,0,{}, {"ok"}}});
         require(!v.unsupported && v.message == "ok");
