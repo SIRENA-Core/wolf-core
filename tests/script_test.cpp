@@ -1053,6 +1053,27 @@ role)"}}
     require(w.waiting() && w.message.empty());
     w.press(8);
     require(!w.waiting() && w.message == "0 11 8");
+    // A specific raw keyboard key retains its WOLF physical code when supplied
+    // by a mapped virtual control. Unrelated logical controls must not wake it.
+    run({{123,0,{count,0x1181,145}},
+         {101,0,{}, {R"(\v[0])"}}});
+    require(w.waiting() && !w.unsupported && w.key_wait_accepts(11));
+    w.press(10);
+    require(w.waiting() && w.message.empty());
+    w.set_keyboard_key(135,true); // explicit physical key is authoritative
+    w.press(11);
+    require(w.waiting() && w.message.empty());
+    w.set_keyboard_key(135,false);
+    w.press(11);
+    require(!w.waiting() && w.message == "145");
+    w.set_held_keys(1u << 11);
+    run({{123,0,{count,0x1100,145}},
+         {101,0,{}, {R"(\v[0])"}}});
+    require(!w.unsupported && w.message == "145");
+    w.set_held_keys(0);
+    run({{123,0,{count,0x1100,145}},
+         {101,0,{}, {R"(\v[0])"}}});
+    require(!w.unsupported && w.message == "0");
     run({{124,0,{count,0x3000,0}}, {121,0,{count+1,999995,10,1}},
          {121,0,{count+2,-999995,-10,1}}, {101,0,{}, {R"(\v[0] \v[1] \v[2])"}}});
     require(w.message == "1 999999 -999999");
@@ -2872,6 +2893,25 @@ role)"}}
         waiter.feed_key(10);
         waiter.advance_title(walk_frame+16);
         require(waiter.message == "10" && waiter.parallel_issues.empty());
+        // A map parallel page may wait on an explicit keyboard code while
+        // movement remains available, and receives the raw code (not 11).
+        auto raw_waiter = walking;
+        raw_waiter.db.common.clear();
+        Event raw{73,"raw wait",2,2,{Page{}}};
+        raw.pages.front().trigger = 2;
+        raw.pages.front().commands = {
+            {123,0,{1100004,0x1181,145}},
+            {121,0,{2000042,1100004,0,0}},
+            {180,0,{60}}};
+        raw_waiter.place.map.events = {raw};
+        raw_waiter.advance_title(walk_frame+14);
+        require(raw_waiter.parallel_issues.empty() && raw_waiter.global_number(42) == 0);
+        raw_waiter.feed_key(10);
+        raw_waiter.advance_title(walk_frame+15);
+        require(raw_waiter.global_number(42) == 0);
+        raw_waiter.feed_key(11);
+        raw_waiter.advance_title(walk_frame+16);
+        require(raw_waiter.parallel_issues.empty() && raw_waiter.global_number(42) == 145);
         auto changed = walking;
         activated.variables[0] = 1100000;
         activated.thresholds[0] = 1;

@@ -127,7 +127,8 @@ struct World {
     bool accepts_auto_confirm() const {
         return !unsupported && options.empty() &&
                (!message.empty() || (key_wait && key_control[10] < 2 &&
-                                    (key_wait->mask == 0x90 || key_wait->mask == 0xb0)));
+                                    ((key_wait->mask == 0x90 || key_wait->mask == 0xb0) ||
+                                     (key_wait->raw_key == 144 && key_wait_accepts(10)))));
     }
     bool key_wait_accepts(int key) const;
     void press(int key); // WOLF basic or raw keyboard code (100..299)

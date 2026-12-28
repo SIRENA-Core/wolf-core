@@ -490,6 +490,26 @@ bool World::execute(const Command& cmd) {
 }
 
 namespace {
+// A host with only logical/virtual buttons uses the default WOLF Z/X/C
+// codes. Explicit keyboard state supplied by a physical host takes priority.
+int virtual_keyboard_code(int key) {
+    switch (key) {
+    case 10: return 144;
+    case 11: return 145;
+    case 12: return 146;
+    default: return 0;
+    }
+}
+bool virtual_keyboard_matches(int code, int pulse, uint16_t held,
+                              const std::array<uint8_t,13>& enabled,
+                              const std::array<bool,200>& physical) {
+    if (std::any_of(physical.begin(),physical.end(),[](bool down) { return down; }))
+        return false;
+    for (int key : {10,11,12})
+        if (virtual_keyboard_code(key) == code && enabled[key] < 2 &&
+            (pulse == key || (held & (1u << key)))) return true;
+    return false;
+}
 bool accepts_key(int flags, int key) {
     if (key >= 10 && key <= 12) return (flags & (0x10 << (key - 10))) != 0;
     if (key < 1 || key > 9 || key == 5) return false;
@@ -927,7 +947,8 @@ bool World::read_key(const Command& cmd) {
         if (a.size() != 3 || (a[1] & ~0x1181)) return false;
         const int code = value(a[2]);
         if (code < 100 || code > 299) return false;
-        const bool down = input_key == code || keyboard_held[code - 100];
+        const bool down = input_key == code || keyboard_held[code - 100] ||
+            virtual_keyboard_matches(code,input_key,held_keys,key_control,keyboard_held);
         if (!down && (a[1] & 0x80))
             key_wait = KeyWait{a[0], 0, code};
         else
@@ -1013,17 +1034,20 @@ bool World::submit_text(std::string text) {
 }
 
 bool World::key_wait_accepts(int key) const {
-    return key_wait && (key_wait->raw_key ? key == key_wait->raw_key :
-                      accepts_key(key_wait->mask, key) && key_control[key] < 2);
+    return key_wait && (key_wait->raw_key ?
+        (key == key_wait->raw_key ||
+         virtual_keyboard_matches(key_wait->raw_key,key,0,key_control,keyboard_held)) :
+        accepts_key(key_wait->mask, key) && key_control[key] < 2);
 }
 
 void World::press(int key) {
     if (!key_wait_accepts(key)) return;
     capture_legacy_pages();
     auto* dest = variable(key_wait->destination);
+    const int result = key_wait->raw_key ? key_wait->raw_key : key;
     key_wait.reset();
     if (!dest) { unsupported = 123; return; }
-    *dest = key;
+    *dest = result;
     input_key = key;
     resume();
     input_key = 0;
@@ -2093,7 +2117,8 @@ void World::run_parallel(Parallel& task, uint32_t owner, std::vector<ScriptIssue
     if (task.key_wait) {
         const int raw = task.key_wait->raw_key;
         if (raw) {
-            if (input_key != raw && !keyboard_held[raw - 100]) return;
+            if (input_key != raw && !keyboard_held[raw - 100] &&
+                !virtual_keyboard_matches(raw,input_key,held_keys,key_control,keyboard_held)) return;
             wait_result = raw;
         } else if (!accepts_key(task.key_wait->mask, input_key) || key_control[input_key] == 2) {
             return;
