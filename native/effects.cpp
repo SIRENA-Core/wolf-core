@@ -179,12 +179,13 @@ bool World::effect(const Command& cmd) {
     const int id = value(a[2]);
     if (id < Effects::player) return false;
     const int64_t target = id == -1 ? int64_t(event_id) : id;
-    if (id >= 0 && std::none_of(place.map.events.begin(),place.map.events.end(),
-        [target](const Event& event) { return event.id == target; })) return false;
+    const bool missing_actor = id >= 0 && std::none_of(place.map.events.begin(), place.map.events.end(),
+        [target](const Event& event) { return event.id == target; });
     if (a[0] == 1 || a[0] == 33) {
         // Additive character flash (0x01) and auto-flash/blink (0x21) gains can
         // exceed one full copy of the source sprite. Keep the gain until blending.
         if (x < 0 || x > 300 || y < 0 || y > 300 || z < 0 || z > 300) return false;
+        if (missing_actor) return true;
         effects.tint = {x, y, z};
         effects.flashing = target;
         effects.flash = {clock, uint64_t(duration) * 1000};
@@ -193,6 +194,7 @@ bool World::effect(const Command& cmd) {
     if (a[0] == 17) {
         if (!duration || duration > 600 || x < -64 || x > 64 || y < -64 || y > 64 ||
             z < 0 || z > 10000) return false;
+        if (missing_actor) return true;
         effects.vibrating = target;
         effects.displacement = {x, y};
         effects.interval = duration;

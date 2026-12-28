@@ -1385,7 +1385,17 @@ role)"}}
         require(scene.effects.flash.progress(scene.effects.now + 15000) == 0.5f);
         apply({290,0,{1,30,-1,0,-1,0,0}});
         require(scene.unsupported == 290);
+        // An absent map event must not replace an active effect.
         apply({290,0,{17,2,11,0,0,3,3}});
+        require(!scene.unsupported && scene.effects.vibrating == -2 && scene.effects.offset(11) == Point{});
+        apply({290,0,{33,12,11,0,50,10,20}});
+        require(!scene.unsupported && scene.effects.flashing == scene.current_event() &&
+                scene.effects.tint == std::array<int,3>{300,255,50});
+        apply({290,0,{17,0,11,0,0,3,3}});
+        require(scene.unsupported == 290);
+        apply({290,0,{1,12,11,0,301,10,20}});
+        require(scene.unsupported == 290);
+        apply({290,0,{17,2,-3,0,0,3,3}});
         require(scene.unsupported == 290);
         Event follow{12,"automatic",0,0,{Page{}}};
         auto& automatic = follow.pages.front();
