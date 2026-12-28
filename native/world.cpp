@@ -1039,13 +1039,20 @@ void World::touch_event(Point target, std::optional<Point> from) {
             // events over wide range_x/range_y zones), then try the occupied
             // tile for grid-aligned floor events. Never widen a blocked attempt.
             const bool precise = covers(target,motion.remainder);
-            const bool grid = motion.remainder != Point{} && !(half.x % 2 || half.y % 2) &&
-                              !solid_actor(e,page);
-            if (!precise && !(grid && covers(target,{}))) continue;
+            const bool through = !solid_actor(e,page);
+            const bool shifted = half.x % 2 || half.y % 2;
+            const bool grid = motion.remainder != Point{} && !shifted && through;
+            // The inverse also occurs: an event route can leave a through
+            // floor trigger half-shifted while the player stays grid-aligned.
+            const bool shifted_floor = motion.remainder == Point{} && shifted && through;
+            const Point event_tile{half.x/2,half.y/2};
+            if (!precise && !(grid && covers(target,{})) &&
+                !(shifted_floor && target == event_tile)) continue;
             const Point old{from->x/2,from->y/2};
             const Point old_rem{from->x%2,from->y%2};
             if (page.trigger == 4 && (covers(old,old_rem) ||
-                                     (grid && covers(old,{})))) continue;
+                                     (grid && covers(old,{})) ||
+                                     (shifted_floor && old == event_tile))) continue;
             if (precise) {
                 if (half == target_half) return trigger(e);
                 if (!range_event) range_event = &e;

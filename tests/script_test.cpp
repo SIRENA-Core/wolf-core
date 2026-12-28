@@ -1606,6 +1606,37 @@ role)"}}
         require(door.message == "floor");
     }
 
+    // A through floor trigger can itself be shifted by half a tile by a route.
+    // Grid-stride player entry still reaches its occupied tile, not the neighbor.
+    for (int mode : {3, 4}) {
+        World door(data, transfer(data,{-1,1,1,1}));
+        auto& map = door.place.map;
+        Event shifted{12,"shifted floor",2,2,{Page{}}};
+        map.events = {event, shifted};
+        map.events.front().pages.front().commands = {{130,0,{12,5,4,0,33}}};
+        door.interact();
+        auto& floor = map.events.back();
+        auto& page = floor.pages.front();
+        require(door.event_pose(floor,&page).half == Point{5,4});
+        page.trigger = uint8_t(mode);
+        page.route.settings[4] = 8;
+        page.commands = {{101,0,{}, {"shifted entry"}}};
+        map.layers = 1;
+        map.tiles.assign(size_t(map.width)*map.height,0);
+        door.set.flags.at(door.set.tile_index(0)) = 0;
+        require(door.step(Facing::down));
+        door.update(300);
+        door.arrive({1,1});
+        require(door.player_half() == Point{2,4} && !door.talking());
+        require(door.step(Facing::right));
+        door.update(600);
+        door.arrive({1,2});
+        require(door.player_half() == Point{4,4} && door.message == "shifted entry");
+        door.interact();
+        door.arrive({2,2});
+        require(door.talking() == (mode == 3));
+    }
+
     static_assert(valid_texture_size(256,9408) && valid_texture_size(256,18144) && valid_texture_size(5280,480));
     static_assert(valid_texture_size(512,16384) && !valid_texture_size(513,16384));
     static_assert(!valid_texture_size(32769,1) && !valid_texture_size(0,100));
@@ -2513,6 +2544,16 @@ role)"}}
     require(w.message == "13 13 13 99");
     run({{121,0,{count,11,2,0x10000,10000}}});
     require(w.unsupported == 121);
+
+    // Range addition with multiplicative RHS: adjust both dimensions.
+    run({{121,0,{count,320,0,0}}, {121,0,{count+1,240,0,0}},
+         {121,0,{count+2,77,0,0}}, {121,0,{count+3,12,0,0}},
+         {121,0,{count,count+3,2,0x12100,1}},
+         {101,0,{}, {R"(\v[0] \v[1] \v[2])"}}});
+    require(!w.unsupported && w.message == "344 264 77");
+    run({{121,0,{count,2,0,0}}, {121,0,{count+1,2147483647,0,4}},
+         {121,0,{count,2,1,0x12100,1}}});
+    require(w.unsupported == 121 && w.global_number(0) == 2 && w.global_number(1) == 2147483647);
 
     // Range + real-intermediate scale applies to both coordinates, including
     // negative fractional results and leaving the following slot unchanged.

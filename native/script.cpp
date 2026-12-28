@@ -2202,13 +2202,15 @@ bool World::calculate(const Command& cmd) {
     const auto& a = cmd.args;
     const bool range = a.size() == 5 && (a[3] & ~0x700) == 0x10000;
     const bool range_scale = a.size() == 5 && (a[3] & ~1) == 0x13302;
-    if (range || range_scale) {
+    const bool range_product = a.size() == 5 && a[3] == 0x12100;
+    if (range || range_scale || range_product) {
         // The final argument is an inclusive offset, not a count. Real-mode
-        // scale multiplies every target by the same precomputed fraction.
+        // scale multiplies every target by the same precomputed fraction;
+        // 0x12100 adds a precomputed product to each destination.
         if (a[4] < 0 || a[4] >= 10000 || a[0] > std::numeric_limits<int>::max()-a[4]) return false;
         int result = value(a[1]);
         const int rhs = value(a[2]);
-        if (range_scale ? rhs == 0 : !assign(result,rhs,1)) return false;
+        if (range_scale ? rhs == 0 : !assign(result,rhs,range_product ? 3 : 1)) return false;
         // Stage all results so an invalid last address or arithmetic overflow
         // cannot leave the first part of the range modified.
         std::vector<std::pair<int*,int>> targets;
