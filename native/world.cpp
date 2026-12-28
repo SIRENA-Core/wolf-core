@@ -1115,7 +1115,7 @@ void World::interact() {
     }
     if (talking()) return resume();
     if (continuous()) feed_key(10);
-    auto action_at = [&](Point cell, bool front, bool allow_empty = true) -> const Event* {
+    auto action_at = [&](Point cell, bool front, bool allow_empty = true, bool exact = false) -> const Event* {
         const int x = 2*cell.x + motion.remainder.x, y = 2*cell.y + motion.remainder.y;
         const Event* empty = nullptr;
         const Event* extended = nullptr;
@@ -1123,6 +1123,7 @@ void World::interact() {
             const auto* page = active_page(event);
             if (!page || page->trigger != 0) continue;
             const auto pos = event_pose(event,page).half;
+            if (exact && (pos.x != x || pos.y != y)) continue;
             // The page's vertical footprint extends up from its feet.
             // Keep the symmetric interaction expansion separate.
             const int height = (page->route.settings[4] & 0x20) ? 1 : 0;
@@ -1141,8 +1142,12 @@ void World::interact() {
         if (extended) return extended;
         return allow_empty ? empty : nullptr;
     };
-    if (auto here = action_at(player,false,false)) return trigger(*here);
     const auto target = adjacent(player, facing);
+    // An explicit action on the exact facing tile has priority over an
+    // overlapping action underfoot. A range-only or extended half-cell
+    // match retains the legacy fallback order, so floor actions still work.
+    if (auto direct = action_at(target,true,false,true)) return trigger(*direct);
+    if (auto here = action_at(player,false,false)) return trigger(*here);
     auto e = action_at(target,true,false);
     if (!e && inside(place.map, target)) {
         const auto& m = place.map;

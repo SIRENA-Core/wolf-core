@@ -1725,6 +1725,35 @@ role)"}}
         require(overlap.message == "extended");
     }
 
+    // An action on the exact facing tile must take precedence over the
+    // action at the player's feet. Floor actions remain available when
+    // facing away from the foreground event; range-only expansion must
+    // not steal the direct floor action.
+    {
+        World priority(data,transfer(data,{-1,1,1,1}));
+        priority.player = {4,4};
+        priority.facing = Facing::left;
+        Page floor;
+        floor.commands = {{101,0,{},{"floor"}}};
+        Page front;
+        front.commands = {{101,0,{},{"foreground"}}};
+        priority.place.map.events = {{1,"floor",4,4,{floor}}, {2,"foreground",3,4,{front}}};
+        priority.interact();
+        require(priority.message == "foreground");
+        priority.interact();
+        priority.facing = Facing::right;
+        priority.interact();
+        require(priority.message == "floor");
+        priority.interact();
+        priority.facing = Facing::left;
+        auto& foreground = priority.place.map.events.back();
+        foreground.y = 3;
+        foreground.pages.front().route.settings[4] = 0x20;
+        foreground.pages.front().range_y = 1;
+        priority.interact();
+        require(priority.message == "floor");
+    }
+
     // Legacy text decoder must take precedence over accidental UTF-8 validity
     // on non-ASCII bytes (e.g. GBK 0xC5 0xAE "女" also forms UTF-8 U+016E "Ů").
     {
