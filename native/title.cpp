@@ -145,13 +145,17 @@ fs::path asset(const fs::path& data, std::string name, const char* suffix) {
     return path;
 }
 
+std::string audio_extension(const std::string& name) {
+    if (name.size() < 4) return {};
+    auto ext = ascii_lower(name.substr(name.size() - 4));
+    if (ext == ".ogg" || ext == ".mp3" || ext == ".wav" || ext == ".mid") return ext;
+    return {};
+}
+
 fs::path audio_asset(const fs::path& data, const std::string& name) {
-    const auto low = ascii_lower(name);
-    const char* suffix = low.ends_with(".mp3") ? ".mp3"
-                       : low.ends_with(".wav") ? ".wav"
-                       : low.ends_with(".mid") ? ".mid"
-                       : ".ogg";
-    return asset(data, name, suffix);
+    const auto ext = audio_extension(name);
+    if (ext.empty()) throw std::runtime_error("Unsupported audio extension");
+    return asset(data, name, ext.c_str());
 }
 
 fs::path picture_asset(const fs::path& data, const std::string& name) {

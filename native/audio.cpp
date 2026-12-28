@@ -195,6 +195,7 @@ struct Audio::Track {
     float volume = 1, goal = 1;
     bool fading_out = false;
     bool done = false;
+    bool looping = true;
     int frequency;
     int channels;
     Track(SDL_AudioDeviceID device, const fs::path& data, const std::string& name) : file(name) {
@@ -205,13 +206,14 @@ struct Audio::Track {
         std::ifstream in(path, std::ios::binary);
         if (!in.read(reinterpret_cast<char*>(bytes.data()), std::streamsize(size)))
             throw std::runtime_error("Incomplete music file");
-        if (file.ends_with(".mid")) {
+        const auto extension = audio_extension(file);
+        if (extension == ".mid") {
             auto synth = std::make_unique<MidiSynth>();
             if (!synth->load(bytes)) throw std::runtime_error("Invalid MIDI music stream");
             midi = std::move(synth);
             channels = 2;
             frequency = 44100;
-        } else if (file.ends_with(".mp3")) {
+        } else if (extension == ".mp3") {
             auto track = std::make_unique<drmp3>();
             if (!drmp3_init_memory(track.get(),bytes.data(),bytes.size(),nullptr))
                 throw std::runtime_error("Invalid MP3 music stream");
@@ -287,7 +289,7 @@ void Audio::update(uint64_t time) {
         }
         if (!track->done) track->fill(loop);
     };
-    for (auto& track : tracks) tick(track,true);
+    for (auto& track : tracks) if (track) tick(track, track->looping);
     for (auto& se : streams) tick(se,false);
     std::erase_if(streams, [](const auto& se) {
         return se->done && SDL_GetAudioStreamQueued(se->stream.get()) <= 0;
@@ -339,7 +341,7 @@ const Audio::Clip& Audio::decode(const fs::path& data, const std::string& file) 
     if (!stream.read(reinterpret_cast<char*>(encoded.data()), encoded.size()))
         throw std::runtime_error("Incomplete SE");
     Clip clip{0, {}};
-    if (file.ends_with(".mp3")) {
+    if (audio_extension(file) == ".mp3") {
         drmp3 mp3{};
         if (!drmp3_init_memory(&mp3, encoded.data(), encoded.size(), nullptr))
             throw std::runtime_error("Invalid MP3 SE stream");
@@ -393,9 +395,10 @@ void Audio::play(const fs::path& data, const Sound& effect) {
             } else track.reset();
             return;
         }
-        if (!track || effect.file != track->file)
+        if (!track || track->done || effect.file != track->file)
             track = std::make_unique<Track>(device, data, effect.file);
         track->fading_out = false;
+        track->looping = effect.loop;
         track->fade_start = clock;
         track->fade_length = uint64_t(effect.fade)*1000/60;
         track->goal = float(effect.volume)/100;
@@ -403,7 +406,7 @@ void Audio::play(const fs::path& data, const Sound& effect) {
         if (!SDL_SetAudioStreamFrequencyRatio(track->stream.get(), float(effect.pitch)/100) ||
             !SDL_SetAudioStreamGain(track->stream.get(), track->volume))
             throw std::runtime_error(SDL_GetError());
-        track->fill();
+        track->fill(track->looping);
         return;
     }
     if (effect.file.empty()) { voices.clear(); streams.clear(); return; }

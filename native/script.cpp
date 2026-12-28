@@ -2444,7 +2444,11 @@ bool World::sound(const Command& cmd, const std::vector<Table>& system) {
         cue.volume = value(a[4]);
         cue.pitch = value(a[5]);
         if (effect && a.size() >= 7) cue.pan = value(a[6]);
-        if (!effect && a.size() >= 7 && value(a[6])) return false; // custom loop point
+        if (!effect && a.size() >= 7) {
+            const int loop = value(a[6]);
+            if (loop != 0 && loop != -2) return false; // Custom loop points are not implemented.
+            cue.loop = loop == 0;
+        }
     } else if (source <= 1 || (bits >> 8) == 0xffffff) {
         const int id = source == 1 ? value(a[2]) : int((bits >> 8) & 65535);
         if (id == -1 || id == 65535) {
@@ -2471,8 +2475,7 @@ bool World::sound(const Command& cmd, const std::vector<Table>& system) {
     if (effect && source == 2 && cue.file.empty() && !cue.volume && !cue.pitch) return true;
     if (!cue.pitch) cue.pitch = 100;
     if (!cue.volume && (source < 2 || effect)) cue.volume = 100;
-    if (!cue.file.ends_with(".ogg") && !cue.file.ends_with(".mp3") &&
-        !cue.file.ends_with(".wav") && !cue.file.ends_with(".mid")) return false;
+    if (audio_extension(cue.file).empty()) return false;
     if (cue.pitch < 10 || cue.pitch > 400) return false;
     cue.volume = std::clamp(cue.volume, 0, 100);
     cue.pan = std::clamp(cue.pan, -255, 255);

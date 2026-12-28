@@ -2913,6 +2913,19 @@ role)"}}
         require(!gauge.unsupported && !gauge.layers().empty() &&
                 gauge.layers().back().tone == std::array<int,3>{110,7,45} &&
                 !gauge.sounds.empty() && gauge.sounds.back().file == "BGM/Battle01_Juno.mid");
+        script(gauge,{{140,0,{0x2000000,0,0,0,80,100,0},{"BGM/Theme.MID"}},
+                      {140,0,{0x2000000,0,0,0,100,100,-2},{"BGM/OneShot.MID"}}});
+        require(!gauge.unsupported && gauge.sounds.size() >= 2 &&
+                gauge.sounds[gauge.sounds.size() - 2].file == "BGM/Theme.MID" &&
+                gauge.sounds[gauge.sounds.size() - 2].loop &&
+                gauge.sounds.back().file == "BGM/OneShot.MID" &&
+                !gauge.sounds.back().loop);
+        require(audio_extension("BGM/test.Mp3") == ".mp3" &&
+                audio_extension("SE/test.OGG") == ".ogg" &&
+                audio_extension("bad.mid.bak").empty());
+        auto custom_loop = session();
+        script(custom_loop,{{140,0,{0x2000000,0,0,0,80,100,500},{"BGM/Custom.mid"}}});
+        require(custom_loop.unsupported == 140);
         script(gauge,{{150,0,{48,5,0,0,8,1,255,10,10,100,0},{"<GRADX-399-119>"}}});
         require(!gauge.unsupported && gauge.layers().back().empty_shape() &&
                 gauge.layers().back().window_height == 8);
