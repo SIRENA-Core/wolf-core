@@ -218,6 +218,7 @@ private:
     std::array<uint8_t,13> key_control{}; // 0 normal, 1 scripted input only, 2 disabled
     bool control_keys(const Command& cmd);
     bool read_key(const Command& cmd);
+    bool poll_pointer_key_wait(unsigned& budget);
     bool auto_input(const Command& cmd);
     bool reserve_event(const Command& cmd);
     bool common_condition_met(const Common& event);

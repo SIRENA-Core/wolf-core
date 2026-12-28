@@ -94,6 +94,8 @@ uv run --frozen python -m unittest discover -s tests -v
 
 ## Compatibility Scope & Notice
 
+- Pointer: opcode 123 mouse-device polling returns the held left/right/middle button (20/21/22), and its wait mode accepts a matching new press. Opcode 124 supports pointer coordinates (misc info 20/21) and character movement state (character info 17). This does not imply complete device-specific keyboard or gamepad support.
+
 - **Verified Scope**: Tested across the official 3.739 loose sample and a broad set of WOLF 2.x / 3.x projects (DX v3–v5, v8 archives and loose directories) covering title flows, map traversal, 8-direction movement & collision, dialogue layout, common/parallel events, basic combat, and save/load flows. Visual, audio, and script fidelity vary across engine versions and custom event systems.
 - **Saves**: `wolf-preview` stores experimental `.wcs` saves under the SDL user data directory (`saves/`). Full bidirectional compatibility with original `.sav` progress files is still in progress. Headless tests use in-memory slots.
 - **No Copyrighted Assets**: This repository contains **zero copyrighted game data, fonts, or commercial assets**. Bring your own legally obtained game directories and test in isolated copies to keep original data intact.
