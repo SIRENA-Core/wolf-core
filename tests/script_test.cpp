@@ -2450,6 +2450,14 @@ role)"}}
     run({{140,0,{33554432,0,0,0,0,100},{"silent.ogg"}}});
     require(!w.unsupported && w.sounds.back().volume == 0);
 
+    // Direct effect playback with an empty filename is the editor's
+    // stop-all-SE command; an empty silent terrain entry still emits no cue.
+    const auto before_stop = w.sounds.size();
+    run({{140,0,{0x2000020,0,0,0,100,100},{""}}});
+    require(!w.unsupported && w.sounds.size() == before_stop + 1 &&
+            w.sounds.back().channel == SoundChannel::effect && w.sounds.back().file.empty());
+    run({{140,0,{0x2000020,0,0,0,0,0},{""}}});
+    require(!w.unsupported && w.sounds.size() == before_stop + 1);
     run({{160,0,{-1,0x1000a}}, {101,0,{},{"instant"}}});
     require(!w.waiting() && w.message == "instant");
     run({{160,0,{0,0x1000a}}, {101,0,{},{"fade"}}});

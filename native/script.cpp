@@ -2465,10 +2465,16 @@ bool World::sound(const Command& cmd, const std::vector<Table>& system) {
         cue.pitch = table.numbers[row][1];
         if (a.size() == 8) cue.pan = value(a[7]);
     } else return false;
-    // A silent terrain entry can expand to an empty effect name. This
-    // is not a stop-all command and must not occupy an audio channel.
+    // A silent terrain entry can expand to an empty effect name with
+    // zero volume and pitch. An explicit empty direct SE with normal
+    // volume/pitch instead requests the same stop-all cue as database -1.
+    if (effect && source == 2 && cue.file.empty()) {
+        if (cue.fade || cue.seek_ms || cue.pan) return false;
+        if (!cue.volume && !cue.pitch) return true;
+        sounds.push_back(std::move(cue));
+        return true;
+    }
     if (effect && cue.fade && (cue.pan || cue.file.empty())) return false;
-    if (effect && source == 2 && cue.file.empty() && !cue.volume && !cue.pitch) return true;
     if (!cue.pitch) cue.pitch = 100;
     if (!cue.volume && (source < 2 || effect)) cue.volume = 100;
     if (!cue.file.ends_with(".ogg") && !cue.file.ends_with(".mp3") &&
