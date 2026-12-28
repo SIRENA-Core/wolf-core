@@ -3391,6 +3391,46 @@ role)"}}
         require(!chase.unsupported && chase.message == "caught" &&
                 chase.place.map.events.front().y >= 2);
 
+        // An autonomous through event may cross walls, but contact still fires
+        // on the frame it enters the player's position, not before arrival.
+        auto through_chase = qt;
+        through_chase.place.map.tiles.assign(25, 0);
+        through_chase.player = {2, 3};
+        Event ghost{};
+        ghost.id = 7;
+        ghost.x = 2;
+        ghost.y = 1;
+        Page ghost_page{};
+        ghost_page.trigger = 4;
+        ghost_page.graphic = "actor.png";
+        ghost_page.route.settings = {3, 2, 0, 1, 43, 3};
+        ghost_page.route.steps = {{17,{}}};
+        ghost_page.commands = {{101, 0, {}, {"through caught"}}};
+        ghost.pages.push_back(std::move(ghost_page));
+        through_chase.place.map.events = {ghost};
+        for (uint64_t ms = 100; ms <= 4000 && through_chase.message.empty(); ms += 50)
+            through_chase.update(ms);
+        require(!through_chase.unsupported && through_chase.message == "through caught" &&
+                through_chase.place.map.events.front().y == 3);
+        // A teleported chaser can start its approach already overlapping.
+        auto overlap_chase = qt;
+        overlap_chase.place.map.tiles.assign(25, 0);
+        overlap_chase.player = {2, 3};
+        Event overlap_ghost = ghost;
+        overlap_ghost.y = 3;
+        overlap_chase.place.map.events = {std::move(overlap_ghost)};
+        for (uint64_t ms = 100; ms <= 1000 && overlap_chase.message.empty(); ms += 50)
+            overlap_chase.update(ms);
+        require(!overlap_chase.unsupported && overlap_chase.message == "through caught");
+        auto floor_chase = qt;
+        floor_chase.place.map.tiles.assign(25, 0);
+        floor_chase.player = {2, 3};
+        ghost.pages.front().trigger = 3;
+        floor_chase.place.map.events = {std::move(ghost)};
+        for (uint64_t ms = 100; ms <= 4000; ms += 50) floor_chase.update(ms);
+        require(!floor_chase.unsupported && floor_chase.message.empty() &&
+                floor_chase.place.map.events.front().y == 3);
+
         // op=124 character property 4 returns character altitude (0 on ground).
         vrun({{124, 0, {2000018, 0x1200, -2, 4}},
               {101, 0, {}, {R"(\v[18])"}}});

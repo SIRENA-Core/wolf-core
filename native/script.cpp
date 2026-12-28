@@ -1164,7 +1164,15 @@ bool World::compile_route(const Motion& actor, const Event* event, uint8_t flags
             const int sign = code == 18 ? -1 : 1;
             const auto dx = (int64_t(dest.x) - target.x) * sign;
             const auto dy = (int64_t(dest.y) - target.y) * sign;
-            if (!dx && !dy) continue;
+            if (!dx && !dy) {
+                // An approach route may begin on top of the player, e.g.
+                // after a timed event-position transfer. It has already made
+                // contact; a no-distance step must not suppress trigger 4.
+                if (event && player_contact && (code == 17 ||
+                    (code == 53 && value(step.args[0]) == -2)))
+                    *player_contact = true;
+                continue;
+            }
             const int horizontal = dx < 0 ? 1 : 2, vertical = dy < 0 ? 3 : 0;
             bool prefer_x = std::abs(dx) > std::abs(dy);
             if (std::abs(dx) == std::abs(dy)) {
@@ -1601,8 +1609,21 @@ void World::advance_route() {
                 state.end = 0;
                 state.autonomous = false;
             } else if (state.next < state.actions.size()) {
+                const Point before{2 * int(event.x) + state.remainder.x,
+                                   2 * int(event.y) + state.remainder.y};
                 advance_actor(state,&event);
                 if (unsupported) return;
+                const Point after{2 * int(event.x) + state.remainder.x,
+                                  2 * int(event.y) + state.remainder.y};
+                // A through actor skips blocked-route collision checks, but
+                // its autonomous contact trigger still fires upon arrival.
+                // Do not trigger on pre-existing overlap or a forced route.
+                if (page && page->trigger == 4 && state.autonomous && state.through &&
+                    before != after && after == player_half() && !talking() &&
+                    active_page(event) == page) {
+                    trigger(event);
+                    return;
+                }
             }
         }
         const uint8_t move_type = page ? page->route.settings[3] : 0;
