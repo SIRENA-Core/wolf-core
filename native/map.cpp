@@ -201,7 +201,7 @@ Map read_map(const fs::path& path, bool full) {
     const auto cells = std::uint64_t(map.width) * map.height;
     const bool omitted_tiles = r.left() >= 4 &&
         little(data.data() + (data.size() - r.left())) == 0xffffffffu;
-    if (!cells || !map.layers || !r.left() ||
+    if (!cells || !map.layers || cells > max_bytes / sizeof(uint32_t) / map.layers || !r.left() ||
         (!omitted_tiles && cells > (r.left() - 1) / 4 / map.layers))
         r.fail("Invalid map dimensions");
     if (!full) return map;
