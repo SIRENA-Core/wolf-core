@@ -449,6 +449,11 @@ bool World::execute(const Command& cmd) {
                 }
             }
             return false;
+        case 178:
+            // Resume non-picture rendering. The VM currently always draws
+            // the live map (177 freeze is still unsupported), so resuming
+            // that default state is idempotent. Do not alter transition state.
+            return cmd.args.empty() && cmd.texts.empty();
         case 173: return erase_event(cmd);
         case 172:
             if (!cmd.args.empty()) return false;
@@ -562,8 +567,15 @@ bool World::set_string(const Command& cmd) {
         src_val = expand_variables(cmd.texts.front());
     } else if (rhs_kind == 1 || rhs_kind == 2) {
         if (a.size() < 3) return false;
-        const int src_addr = rhs_kind == 2 ? value(a[2]) : a[2];
-        src_var = string_variable(src_addr);
+        // Legacy WOLF emits the indirect-RHS form for a direct, typed
+        // database string reference. Do not parse its contents as a numeric
+        // pointer. Numeric references retain normal indirect-address semantics.
+        if (rhs_kind == 2 && a[2] >= 1000000000)
+            src_var = string_variable(a[2]);
+        if (!src_var) {
+            const int src_addr = rhs_kind == 2 ? value(a[2]) : a[2];
+            src_var = string_variable(src_addr);
+        }
         if (!src_var) return false;
         src_val = *src_var;
     } else if (rhs_kind == 3) {
@@ -1228,7 +1240,15 @@ bool World::compile_route(const Motion& actor, const Event* event, uint8_t flags
             const int sign = code == 18 ? -1 : 1;
             const auto dx = (int64_t(dest.x) - target.x) * sign;
             const auto dy = (int64_t(dest.y) - target.y) * sign;
-            if (!dx && !dy) continue;
+            if (!dx && !dy) {
+                // An approach route may begin on top of the player, e.g.
+                // after a timed event-position transfer. It has already made
+                // contact; a no-distance step must not suppress trigger 4.
+                if (event && player_contact && (code == 17 ||
+                    (code == 53 && value(step.args[0]) == -2)))
+                    *player_contact = true;
+                continue;
+            }
             const int horizontal = dx < 0 ? 1 : 2, vertical = dy < 0 ? 3 : 0;
             bool prefer_x = std::abs(dx) > std::abs(dy);
             if (std::abs(dx) == std::abs(dy)) {
@@ -1387,10 +1407,15 @@ bool World::compile_route(const Motion& actor, const Event* event, uint8_t flags
 bool World::start_route(const Command& cmd) {
     if (cmd.args.size() != 1 || !cmd.route) return false;
     const auto flags = cmd.route->settings.back();
-    const auto& steps = cmd.route->steps;
     const bool repeat = flags & 1;
+    // Legacy editors use an empty repeating route to lock an actor's
+    // movement until an empty nonrepeating route replaces it. Represent
+    // this as a paced wait; the route remains a real pending action.
+    const bool empty_hold = repeat && cmd.route->steps.empty();
+    const std::vector<Step> hold_steps{{47,{1}}};
+    const auto& steps = empty_hold ? hold_steps : cmd.route->steps;
     if ((flags & ~7) || (repeat && (flags & 4)) || steps.size() > 4096) return false;
-    bool static_repeat = repeat;
+    bool static_repeat = repeat && !empty_hold;
     if (repeat) {
         for (const auto& step : steps) {
             const auto code = step.code;
@@ -1675,8 +1700,21 @@ void World::advance_route() {
                 state.end = 0;
                 state.autonomous = false;
             } else if (state.next < state.actions.size()) {
+                const Point before{2 * int(event.x) + state.remainder.x,
+                                   2 * int(event.y) + state.remainder.y};
                 advance_actor(state,&event);
                 if (unsupported) return;
+                const Point after{2 * int(event.x) + state.remainder.x,
+                                  2 * int(event.y) + state.remainder.y};
+                // A through actor skips blocked-route collision checks, but
+                // its autonomous contact trigger still fires upon arrival.
+                // Do not trigger on pre-existing overlap or a forced route.
+                if (page && page->trigger == 4 && state.autonomous && state.through &&
+                    before != after && after == player_half() && !talking() &&
+                    active_page(event) == page) {
+                    trigger(event);
+                    return;
+                }
             }
         }
         const uint8_t move_type = page ? page->route.settings[3] : 0;
@@ -3201,7 +3239,35 @@ bool World::database(const Command& cmd) {
             auto* dest = variable(value_address);
             return dest && assign(*dest, t->defaults[col], op);
         }
-        return false;
+        // Old projects use dynamically growing CDB scratch tables in menus.
+        // Allocate only valid legacy rows on an actual write, with project
+        // numeric defaults and empty string fields; fixed DBs stay read-only.
+        if (read || fixed || config.version >= 319 || row > 9999 ||
+            t->defaults.size() != t->fields.size()) return false;
+        size_t numeric_count = 0, string_count = 0;
+        for (auto field : t->fields) {
+            if (field >= 1000 && field < 1100) numeric_count = std::max(numeric_count,size_t(field-1000+1));
+            else if (field >= 2000 && field < 2100) string_count = std::max(string_count,size_t(field-2000+1));
+            else return false;
+        }
+        Args defaults(numeric_count,0), numbers;
+        std::vector<std::string> strings(string_count);
+        for (size_t i=0; i<t->fields.size(); ++i)
+            if (t->fields[i] < 2000) defaults[t->fields[i]-1000] = t->defaults[i];
+        numbers = defaults;
+        if (key >= 2000) {
+            if (literal) {
+                if (!assign_text(strings[key-2000],expand(cmd.texts.front()),op)) return false;
+            } else {
+                auto* str = string_variable(value_address);
+                if (!str || !assign_text(strings[key-2000],*str,op)) return false;
+            }
+        } else if (literal || !assign(numbers[key-1000],value(value_address),op)) return false;
+        t->numbers.resize(size_t(row)+1,defaults);
+        t->strings.resize(size_t(row)+1,std::vector<std::string>(string_count));
+        t->numbers[row] = std::move(numbers);
+        t->strings[row] = std::move(strings);
+        return true;
     }
     if (literal) {
         if (key < 2000 || size_t(key-2000) >= t->strings[row].size()) return false;
