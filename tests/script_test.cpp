@@ -862,6 +862,25 @@ role)"}}
         manual.update(134);
         require(!manual.player_moving());
 
+        // A graphicless doorway is walkable for the hero but reserves its
+        // cell against another map event, unless either route allows passage.
+        auto doorway = [&](bool through, bool bypass) {
+            auto scene = scene_with_route({{2,{}}});
+            Page trigger;
+            trigger.trigger = 3;
+            if (through) trigger.route.settings[4] |= 8;
+            if (bypass) scene.place.map.events[1].pages.front().route.settings[4] |= 8;
+            scene.place.map.events.push_back({8,"door",4,3,{trigger}});
+            require(scene.can_move({3,3}, Facing::right));
+            scene.update(10);
+            scene.update(40);
+            require(!scene.unsupported);
+            return scene.place.map.events[1].x;
+        };
+        require(doorway(false,false) == 3);
+        require(doorway(true,false) == 4);
+        require(doorway(false,true) == 4);
+
         auto path = scene_with_route({{60,{5,3}},{28,{count,7}}});
         Event obstacle{8,"obstacle",4,3,{Page{}}};
         obstacle.pages.front().graphic = "solid.png";
