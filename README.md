@@ -94,14 +94,7 @@ uv run --frozen python -m unittest discover -s tests -v
 
 ## 兼容范围与边界
 
-- **事件页查询**：变量操作＋可读取事件页的影子图编号和当前页号。页号从 1 开始，无启用页时返回 0，暂时消除后返回 -1。
-
-- **移动路线**：步骤 45 的不透明度限制在 0–255，超出范围时取最近的边界值，继续执行后续步骤。显式指定的地图事件缺失时，仅对允许跳过受阻操作且只含无参数、即时、局部移动、朝向和状态切换的非循环路线按无目标处理；严格路线及未知动作仍报告错误。
-
-- **地图容量**：读取时限制为 1,048,576 格、最多 16 层，省略图块数据的地图同样受限。切图按目标地图实际宽高校验落点。
-
 - **已验证能力**：覆盖官方 3.739 散装样例及多类 WOLF 2.x / 3.x 工程（含 DX v3–v5、v8 封包与散装数据）的标题流程、地图移动、八方向与碰撞、对白与排版、公共与并行事件、基础战斗与存读流程。不同引擎版本与自定义脚本的画面、音效还原度仍存在差异。
-- **事件触发与传送**：同锚点的精确接触事件优先于宽范围事件；同图定位保留并行地图页续行状态，跨图才清理该状态。
 - **存档机制**：桌面预览器将实验性 `.wcs` 存档隔离写入 SDL 用户数据目录下的 `saves/`；完整兼容原版 `.sav` 进度互读仍在推进中。无头测试与回放默认使用内存槽位。
 - **版权与素材声明**：本仓库**不包含任何受版权保护的游戏数据、字体或商业素材**。请使用者自行准备合法持有的游戏目录，并在隔离目录中进行测试以保护原始数据。
 
@@ -109,5 +102,3 @@ uv run --frozen python -m unittest discover -s tests -v
 
 - [宿主接入 API](docs/host-api.md) · [兼容矩阵](docs/compatibility-matrix.md) · [运行细节与探针示例](docs/runtime-notes.md) · [长期目标与验收记录](docs/compatibility-goal.md)
 - [更新记录](CHANGELOG.md) · [Apache-2.0 许可证](LICENSE) · [第三方声明](NOTICE.md) · [依赖与参考来源](THIRD_PARTY_NOTICES.md)
-
-Legacy compatibility: v2 database strings encoded as rhs kind 2 can resolve direct typed string cells; numeric address indirection is retained. Opcode 178 resumes already-active drawing; opcode 177 freeze remains unsupported.
