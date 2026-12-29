@@ -1085,7 +1085,7 @@ bool World::title_picture(const Command& cmd) {
         // Origin and display-type bits belong to creation; Move ignores them.
         const bool extended = (a[0] & 0x04000000) != 0;
         const size_t max_args = extended ? 25 : 19;
-        if ((a[0] & ~(0x1700000|relative|0xfff0|0x04000000)) != 1 || zoom_mode > 4 ||
+        if ((a[0] & ~(0x1700000|relative|0xfff0|0x06000000)) != 1 || zoom_mode > 4 ||
             a.size() < 11 || a.size() > max_args ||
             (extended && a.size() != 25) ||
             (zoom_mode == 3 && a.size() != (extended ? 25 : 19)) ||
@@ -1444,6 +1444,7 @@ void World::advance_title(int elapsed, int key) {
         effects.now = clock;
         advance_route();
         flush_pictures();
+        if (!unsupported && poll_pointer_key_wait(budget)) {}
         if (!unsupported && (interrupted || (wake && clock >= wake))) {
             // A confirm aimed at the interrupted message cannot also close
             // its replacement on this frame.

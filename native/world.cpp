@@ -297,6 +297,14 @@ int World::character_value(int id, int property) const {
     case 13: return page ? int(page->trigger) : 0;
     case 14: return page ? int(page->range_x) : 0;
     case 15: return page ? int(page->range_y) : 0;
+    case 17:
+        if (id == -2) return player_moving() ? 1 : 0;
+        if (!route || route->next >= route->actions.size()) return 0;
+        {
+            const auto& action = route->actions[route->next];
+            return (action.code <= 7 || action.code == 21) &&
+                   action.at <= clock && clock < action.end ? 1 : 0;
+        }
     default: break;
     }
     throw std::invalid_argument("Unsupported character property");
@@ -665,6 +673,10 @@ void World::update(uint64_t milliseconds) {
     clock = milliseconds * 60;
     effects.now = clock;
     advance_route();
+    if (!unsupported) {
+        unsigned budget = 500000;
+        poll_pointer_key_wait(budget);
+    }
     if (!unsupported && wake && clock >= wake) {
         // Keep fractional frame time across waits, but never replay a backlog
         // of sounds after the window has been suspended.

@@ -536,17 +536,23 @@ role)"}}
             {121,0,{count+1,9190003,0,0}},
             {201,0,{-2},{},Route{{},{{0,{}}}}},
             {121,0,{count+2,9180003,0,0}},
+            {124,0,{count+4,0x1000,-2,17}}, // player moving
+            {124,0,{count+5,0x1000,-1,17}}, // event moving
             {202,0},
             {121,0,{count+3,9190003,0,0}},
+            {124,0,{count+6,0x1000,-2,17}},
+            {124,0,{count+7,0x1000,-1,17}},
             {101,0,{},{"done"}}};
         scene.interact();
         require(!scene.unsupported && scene.waiting());
         require(scene.global_number(0) == 4 && scene.global_number(1) == 5);
         require(scene.global_number(2) == 3);
+        require(scene.global_number(4) == 1 && scene.global_number(5) == 1);
         require(scene.player_pixels().y == scene.config.tile_size);
         require(scene.event_pose(box,box.pages.front()).pixels.y == 2*scene.config.tile_size);
         scene.update(1000);
         require(scene.message == "done" && scene.global_number(3) == 6);
+        require(scene.global_number(6) == 0 && scene.global_number(7) == 0);
     }
     // A delayed route assignment to a global does not need an event target.
     {
@@ -2876,6 +2882,47 @@ role)"}}
         require(!cursor.uses_pointer());
     }
 
+    // A mouse device wait must not consume unrelated keyboard or right-button input.
+    // Poll returns the held button and the general pointer coordinates.
+    {
+        Event mouse_input{7,"mouse",0,0,{Page{}}};
+        auto& start = mouse_input.pages.front();
+        start.trigger = 1;
+        start.commands = {
+            {102,0,{1},{"start"}}, {401,0,{2}},
+            {180,1,{1}},
+            {124,1,{count,0x3000,20}}, {124,1,{count+1,0x3000,21}},
+            {123,1,{count+2,0x320}}, {123,1,{count+3,0x390}},
+            {121,1,{count+4,42,0,0}}, {180,1,{10}}, {499,0}};
+        auto cursor = World::choose_title(World::title_event(mouse_input,system),0);
+        cursor.config.width = 320;
+        cursor.config.height = 240;
+        cursor.set_pointer(87,63,2);
+        cursor.advance_title(1);
+        require(!cursor.unsupported && cursor.awaiting_key());
+        require(cursor.global_number(0) == 87 && cursor.global_number(1) == 63);
+        require(cursor.global_number(2) == 21);
+        cursor.press(10);
+        cursor.advance_title(2);
+        require(!cursor.unsupported && cursor.awaiting_key() && cursor.global_number(4) == 0);
+        cursor.set_pointer(87,63,0);
+        cursor.advance_title(3);
+        require(cursor.awaiting_key());
+        cursor.set_pointer(87,63,1);
+        cursor.advance_title(4);
+        require(!cursor.unsupported && !cursor.awaiting_key());
+        require(cursor.global_number(3) == 20 && cursor.global_number(4) == 42);
+    }
+    // The map-coordinate bit may survive a Move Picture command; the picture's
+    // existing coordinate mode is retained, but its relative translation still applies.
+    {
+        auto legacy_move = World::title_event(show,system,{{50,"move",0,0,-1,{
+            {150,0,{0x02001000,20,0,1,1,1,255,30,60,100,0},{"sheet.png"}},
+            {150,0,{0x02011001,20,0,0,0,-1000000,255,8,9,100,-1000000,0,33554432,0,0,100,100,100}}
+        }}});
+        auto move = World::choose_title(legacy_move,1);
+        require(!move.unsupported && move.layers().back().x == 38 && move.layers().back().y == 69);
+    }
     // Separate X/Y zoom, SamePrintType (blend 15), SameValue (-1000000), and 124 PictureInfo.
     {
         auto zoom_title = read_title(data);

@@ -511,6 +511,7 @@ bool virtual_keyboard_matches(int code, int pulse, uint16_t held,
     return false;
 }
 bool accepts_key(int flags, int key) {
+    if (flags & 0xf00) return false;
     if (key >= 10 && key <= 12) return (flags & (0x10 << (key - 10))) != 0;
     if (key < 1 || key > 9 || key == 5) return false;
     switch (flags & 15) {
@@ -525,6 +526,13 @@ bool accepts_key(int flags, int key) {
     default: return false;
     }
 }
+int mouse_button(int flags, int buttons) {
+    if ((flags & 0x10) && (buttons & 1)) return 20;
+    if ((flags & 0x20) && (buttons & 2)) return 21;
+    if ((flags & 0x40) && (buttons & 4)) return 22;
+    return 0;
+}
+
 } // namespace
 
 bool World::set_string(const Command& cmd) {
@@ -783,6 +791,8 @@ int World::etc_value(int property) const {
         for (auto it = frames.rbegin(); it != frames.rend(); ++it)
             if (it->call) return int(it->call->id);
         return -1;
+    case 20: return sys.contains(71) ? sys.at(71) : 0;
+    case 21: return sys.contains(72) ? sys.at(72) : 0;
     default:
         throw std::invalid_argument("Unsupported etc info property");
     }
@@ -902,7 +912,7 @@ bool World::variable_plus(const Command& cmd) {
         }
     } else if (info_type == 3) {
         if (a.size() != 3) return false;
-        if (a[2] == 7) pointer_query_frame = title_frame();
+        if (a[2] == 7 || a[2] == 20 || a[2] == 21) pointer_query_frame = title_frame();
         result = etc_value(a[2]);
     } else if (info_type == 4) {
         if (a.size() != 4) return false;
@@ -942,7 +952,6 @@ bool World::read_key(const Command& cmd) {
     const int device = a[1] & 0xf00;
     // Specific physical keyboard key (WOLF code 100..299).
     // See https://silversecond.com/WolfRPGEditor/Help/04ev_keyinput.html
-    // Physical codes are not aliases of the basic direction/confirm controls.
     if (device == 0x100 && (a[1] & 0x1000)) {
         if (a.size() != 3 || (a[1] & ~0x1181)) return false;
         const int code = value(a[2]);
@@ -955,8 +964,18 @@ bool World::read_key(const Command& cmd) {
             *dest = down ? code : 0;
         return true;
     }
-    // Keyboard (0x100), Mouse (0x200), or Gamepad (0x300) non-waiting device poll.
-    if (device == 0x100 || device == 0x200 || device == 0x300) {
+    if (device == 0x300) {
+        if (a.size() == 3) (void)value(a[2]);
+        pointer_query_frame = title_frame();
+        if (a[1] & 0x80) {
+            key_wait = KeyWait{a[0], a[1] & 0xfff};
+            return true;
+        }
+        *dest = mouse_button(a[1], pointer_buttons);
+        return true;
+    }
+    // Keyboard (0x100) or Gamepad (0x200) non-waiting device poll.
+    if (device == 0x100 || device == 0x200) {
         if (a[1] & 0x80) return false;
         if (a.size() == 3) (void)value(a[2]);
         *dest = 0;
@@ -1038,6 +1057,19 @@ bool World::key_wait_accepts(int key) const {
         (key == key_wait->raw_key ||
          virtual_keyboard_matches(key_wait->raw_key,key,0,key_control,keyboard_held)) :
         accepts_key(key_wait->mask, key) && key_control[key] < 2);
+}
+
+bool World::poll_pointer_key_wait(unsigned& budget) {
+    if (!key_wait || (key_wait->mask & 0xf00) != 0x300) return false;
+    const int button = mouse_button(key_wait->mask, pressed_buttons);
+    if (!button) return false;
+    capture_legacy_pages();
+    auto* dest = variable(key_wait->destination);
+    key_wait.reset();
+    if (!dest) { unsupported = 123; return true; }
+    *dest = button;
+    run_commands(budget);
+    return true;
 }
 
 void World::press(int key) {
@@ -2120,11 +2152,16 @@ void World::run_parallel(Parallel& task, uint32_t owner, std::vector<ScriptIssue
     int wait_result = input_key;
     if (task.key_wait) {
         const int raw = task.key_wait->raw_key;
+        const int mask = task.key_wait->mask;
         if (raw) {
             if (input_key != raw && !keyboard_held[raw - 100] &&
                 !virtual_keyboard_matches(raw,input_key,held_keys,key_control,keyboard_held)) return;
             wait_result = raw;
-        } else if (!accepts_key(task.key_wait->mask, input_key) || key_control[input_key] == 2) {
+        } else if ((mask & 0xf00) == 0x300) {
+            const int btn = mouse_button(mask, pressed_buttons);
+            if (!btn) return;
+            wait_result = btn;
+        } else if (!accepts_key(mask, input_key) || key_control[input_key] == 2) {
             return;
         }
     }
