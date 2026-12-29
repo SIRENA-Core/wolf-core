@@ -414,6 +414,18 @@ role)"}}
     swap.advance_title(8);
     require(sheet.tone == std::array<int,3>{20,40,60} && sheet.alpha(8) == 240);
 
+    // Move may select any of the four Show blend modes, including subtract.
+    // The move still interpolates coordinates and keeps the existing file.
+    auto subtract = World::title_event(show,system,{{50,"subtract",0,0,-1,{
+        {150,0,{0,20,0,1,1,1,50,0,0,100,0},{"rain.png"}},
+        {150,0,{0x201,20,120,0,0,1,50,0,60,100,0}}
+    }}});
+    auto sub = World::choose_title(subtract,1);
+    sub.advance_title(60);
+    require(!sub.unsupported && sub.layers().back().blend == 2 &&
+            sub.layers().back().file == "rain.png" && sub.layers().back().y == 30);
+    sub.advance_title(120);
+    require(sub.layers().back().blend == 2 && sub.layers().back().y == 60);
     // Older picture commands store RGB percentages in one word before the delay.
     auto packed = World::title_event(show,system,{{50,"packed",0,0,-1,{
         {150,0,{0x1000,20,0,2,1,1,255,3,4,100,0,0,0x503214},{"sheet.png"}},
