@@ -1939,6 +1939,35 @@ role)"}}
         require(overlap.message == "extended");
     }
 
+    // An action on the exact facing tile must take precedence over the
+    // action at the player's feet. Floor actions remain available when
+    // facing away from the foreground event; range-only expansion must
+    // not steal the direct floor action.
+    {
+        World priority(data,transfer(data,{-1,1,1,1}));
+        priority.player = {4,4};
+        priority.facing = Facing::left;
+        Page floor;
+        floor.commands = {{101,0,{},{"floor"}}};
+        Page front;
+        front.commands = {{101,0,{},{"foreground"}}};
+        priority.place.map.events = {{1,"floor",4,4,{floor}}, {2,"foreground",3,4,{front}}};
+        priority.interact();
+        require(priority.message == "foreground");
+        priority.interact();
+        priority.facing = Facing::right;
+        priority.interact();
+        require(priority.message == "floor");
+        priority.interact();
+        priority.facing = Facing::left;
+        auto& foreground = priority.place.map.events.back();
+        foreground.y = 3;
+        foreground.pages.front().route.settings[4] = 0x20;
+        foreground.pages.front().range_y = 1;
+        priority.interact();
+        require(priority.message == "floor");
+    }
+
     // Legacy text decoder must take precedence over accidental UTF-8 validity
     // on non-ASCII bytes (e.g. GBK 0xC5 0xAE "女" also forms UTF-8 U+016E "Ů").
     {
@@ -2715,6 +2744,39 @@ role)"}}
     const auto directory = fs::temp_directory_path() / ("wolf-vm-" + std::to_string(std::random_device{}()));
     require(fs::create_directory(directory));
     struct Cleanup { fs::path dir; ~Cleanup() { std::error_code ec; fs::remove_all(dir,ec); } } cleanup{directory};
+    // Transfer must support real large maps, not just the old preview area.
+    {
+        const auto maps = directory / "large-map";
+        Cleanup maps_cleanup{maps};
+        fs::create_directories(maps / "BasicData");
+        const auto source_db = asset(data, "BasicData/SysDatabase.dat", ".dat");
+        fs::copy_file(source_db, maps / "BasicData" / "SysDatabase.dat");
+        const auto names = map_paths(source_db);
+        const auto source_map = asset(data, names.at(1), ".mps");
+        const auto target_map = maps / fs::relative(source_map, data);
+        fs::create_directories(target_map.parent_path());
+        std::vector<uint8_t> bytes{0,0,0,0,0,0,0,0,0,0,'W','O','L','F','M',0,0x55,0,0,0,0x64,0,0,0,0x69};
+        auto word = [&](uint32_t n) { for (int i = 0; i < 4; ++i) bytes.push_back(uint8_t(n >> (i * 8))); };
+        word(1); bytes.push_back(0); // empty map name
+        word(0); word(140); word(140); word(0);
+        bytes.resize(bytes.size() + 140 * 140 * 3 * 4, 0);
+        bytes.push_back(0x66);
+        { std::ofstream out(target_map,std::ios::binary); out.write(reinterpret_cast<const char*>(bytes.data()), bytes.size()); }
+        const auto dest = transfer(maps, {-1, 139, 139, 1});
+        require(dest.x == 139 && dest.y == 139 && dest.map.width == 140 && dest.map.height == 140);
+        bool invalid_destination = false;
+        try { transfer(maps, {-1, 140, 139, 1}); } catch (const std::runtime_error&) { invalid_destination = true; }
+        require(invalid_destination);
+        // Omitted tile maps must also honor the parser's decoded memory cap.
+        bytes.resize(46); // header and four legacy map fields
+        for (size_t i = 34; i < 42; ++i) bytes[i] = 0xff; // huge dimensions
+        word(0xffffffffu);
+        bytes.push_back(0x66);
+        { std::ofstream out(target_map,std::ios::binary); out.write(reinterpret_cast<const char*>(bytes.data()), bytes.size()); }
+        bool invalid_dimensions = false;
+        try { read_map(target_map); } catch (const std::runtime_error&) { invalid_dimensions = true; }
+        require(invalid_dimensions);
+    }
     {
         // Exercise the real transfer path with a synthetic legacy map. The
         // omitted tile marker must still obey the allocation budget.
