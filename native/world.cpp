@@ -103,6 +103,26 @@ uint32_t tile_blocked(const Map& m, const TileSet& set, Point p, Point rem) {
 uint32_t blocked(const Map& m, const TileSet& set, Point p) {
     return tile_blocked(m, set, p, {});
 }
+
+bool half_step_passable(const Map& map, const TileSet& set, Point from, Facing dir) {
+    const auto to = adjacent(from,dir);
+    if (!footprint_passable(map,set,to)) return false;
+    // Check both corners of the leading edge as it crosses a tile boundary.
+    const bool vertical = dir == Facing::up || dir == Facing::down;
+    for (int i = 0; i < 2; ++i) {
+        const int dx = vertical ? i : int(dir == Facing::right);
+        const int dy = vertical ? int(dir == Facing::down) : i;
+        const Point a{(from.x+dx)/2,(from.y+dy)/2}, b{(to.x+dx)/2,(to.y+dy)/2};
+        if (a == b) continue;
+        if ((!is_partial_quarter(map,set,a) && (blocked(map,set,a) & edge(dir))) ||
+            (!is_partial_quarter(map,set,b) && (blocked(map,set,b) & edge(Facing(10-int(dir)))))) return false;
+    }
+    return true;
+}
+
+bool overlaps(Point a, Point b) {
+    return std::abs(a.x-b.x) < 2 && std::abs(a.y-b.y) < 2;
+}
 } // namespace
 
 World::World(fs::path root, Destination destination)
@@ -425,7 +445,9 @@ bool World::route_passable(Point from, Point to, std::optional<Facing> dir, cons
     if (!inside(map,start) || !inside(map,finish)) return false;
     // Jumps test the landing tile without crossing a particular edge.
     if (!dir && tile_blocked(map, set, finish, to_rem) == 15) return false;
-    if (dir && start != finish) {
+    if (dir && adjacent(from,*dir) == to) {
+        if (!half_step_passable(map,set,from,*dir)) return false;
+    } else if (dir && start != finish) {
         const auto start_block = tile_blocked(map, set, start, from_rem);
         const bool leave_blocked = (start_block & edge(*dir)) && !(self == nullptr && start_block == 15);
         if (leave_blocked || (tile_blocked(map, set, finish, to_rem) & edge(Facing(10-int(*dir))))) return false;
@@ -438,7 +460,8 @@ bool World::route_passable(Point from, Point to, std::optional<Facing> dir, cons
             [](uint64_t time, const RouteAction& action) { return time < action.at; });
         return after == first ? current : (after-1)->target;
     };
-    if (self && !motion.through && to == occupied(motion,player_half())) {
+
+    if (self && !motion.through && overlaps(to, occupied(motion,player_half()))) {
         if (player_contact) *player_contact = true;
         return false;
     }
@@ -451,12 +474,12 @@ bool World::route_passable(Point from, Point to, std::optional<Facing> dir, cons
             cell.x += it->second.remainder.x;
             cell.y += it->second.remainder.y;
         }
-        if (cell != to && (!routed || it->second.next >= it->second.actions.size())) continue;
+        if (!overlaps(cell, to) && (!routed || it->second.next >= it->second.actions.size())) continue;
         const auto* page = active_page(event);
         if (!page || !solid_actor(event,*page,self != nullptr)) continue;
         if (routed && it->second.page == size_t(page-event.pages.data()))
             cell = occupied(it->second,cell);
-        if (cell == to) return false;
+        if (overlaps(cell, to)) return false;
     }
     return true;
 }
@@ -496,22 +519,12 @@ bool World::half_stride(Facing dir) const {
 bool World::can_half_step(Point from, Facing dir) const {
     const auto to = adjacent(from,dir);
     const auto& map = place.map;
-    if (!footprint_passable(map,set,to)) return false;
-    // Check both corners of the leading edge as it crosses a tile boundary.
-    const bool vertical = dir == Facing::up || dir == Facing::down;
-    for (int i = 0; i < 2; ++i) {
-        const int dx = vertical ? i : int(dir == Facing::right);
-        const int dy = vertical ? int(dir == Facing::down) : i;
-        const Point a{(from.x+dx)/2,(from.y+dy)/2}, b{(to.x+dx)/2,(to.y+dy)/2};
-        if (a == b) continue;
-        if ((!is_partial_quarter(map,set,a) && (blocked(map,set,a) & edge(dir))) ||
-            (!is_partial_quarter(map,set,b) && (blocked(map,set,b) & edge(Facing(10-int(dir)))))) return false;
-    }
+    if (!half_step_passable(map,set,from,dir)) return false;
     for (const auto& e : map.events) {
         const auto* page = active_page(e);
         if (!page || !solid_actor(e,*page)) continue;
         const auto p = event_pose(e,page).half;
-        if (std::abs(to.x-p.x) < 2 && std::abs(to.y-p.y) < 2) return false;
+        if (overlaps(to,p)) return false;
     }
     return true;
 }
@@ -1178,4 +1191,5 @@ void World::interact() {
     if (!e) e = action_at(target,true,true);
     if (e) trigger(*e);
 }
+
 } // namespace wolf

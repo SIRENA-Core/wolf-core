@@ -3569,6 +3569,7 @@ role)"}}
         // 8-direction route opcode 54 falls back to orthogonal axes when the diagonal corner is blocked.
         auto diag_fb = void_test;
         diag_fb.config.directions = 8;
+        diag_fb.config.step_width = 2; // two full steps around the corner
         diag_fb.place.map.layers = 1;
         diag_fb.place.map.width = 5;
         diag_fb.place.map.height = 5;
@@ -3589,6 +3590,28 @@ role)"}}
         mp.commands = {};
         mover.pages.push_back(std::move(mp));
         diag_fb.place.map.events = {std::move(mover)};
+        // Half steps reserve a full tile. Two steps only clear the wall
+        // vertically; the next two can cross to the left.
+        auto half_route = [&](std::vector<Step> steps, bool obstacle, bool hero) {
+            auto scene = diag_fb;
+            scene.config.step_width = 1;
+            scene.place.map.events.front().pages.front().route.steps = std::move(steps);
+            if (obstacle) {
+                Page chair;
+                chair.graphic = "chair.png";
+                scene.place.map.events.push_back({6,"chair",3,2,{chair}});
+            }
+            if (hero) scene.player = {3,2};
+            for (uint64_t ms = 100; ms <= 3000; ms += 100) scene.update(ms);
+            require(!scene.unsupported);
+            auto& actor = scene.place.map.events.front();
+            return scene.event_pose(actor,scene.active_page(actor)).half;
+        };
+        require(half_route({{54,{1,1}},{54,{1,1}}},false,false) == Point{4,2});
+        require(half_route({{54,{1,1}},{54,{1,1}},{54,{1,1}},{54,{1,1}}},false,false) == Point{2,2});
+        require(half_route({{2,{}}},false,false) == Point{5,4});
+        require(half_route({{2,{}}},true,false) == Point{4,4});
+        require(half_route({{2,{}}},false,true) == Point{4,4});
         for (uint64_t ms = 100; ms <= 3000; ms += 100) diag_fb.update(ms);
         require(!diag_fb.unsupported && diag_fb.place.map.events.front().x == 1 &&
                 diag_fb.place.map.events.front().y == 1);
