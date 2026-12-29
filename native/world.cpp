@@ -467,7 +467,8 @@ bool World::route_passable(Point from, Point to, std::optional<Facing> dir, cons
         return after == first ? current : (after-1)->target;
     };
 
-    if (self && !motion.through && overlaps(to, occupied(motion,player_half()))) {
+    const auto hero_occ = occupied(motion,player_half());
+    if (self && !motion.through && (config.step_width == 1 ? overlaps(to, hero_occ) : to == hero_occ)) {
         if (player_contact) *player_contact = true;
         return false;
     }
@@ -1209,7 +1210,10 @@ void World::interact() {
     // An explicit action on the exact facing tile has priority over an
     // overlapping action underfoot. A range-only or extended half-cell
     // match retains the legacy fallback order, so floor actions still work.
-    if (auto direct = action_at(target,true,false,true)) return trigger(*direct);
+    if (auto direct = action_at(target,true,false,true)) {
+        if (const auto* dp = active_page(*direct); dp && solid_actor(*direct, *dp))
+            return trigger(*direct);
+    }
     if (auto here = action_at(player,false,false)) return trigger(*here);
     auto e = action_at(target,true,false);
     if (!e && inside(place.map, target)) {

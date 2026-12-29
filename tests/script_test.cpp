@@ -1976,6 +1976,7 @@ role)"}}
         Page floor;
         floor.commands = {{101,0,{},{"floor"}}};
         Page front;
+        front.graphic = "npc.png";
         front.commands = {{101,0,{},{"foreground"}}};
         priority.place.map.events = {{1,"floor",4,4,{floor}}, {2,"foreground",3,4,{front}}};
         priority.interact();
