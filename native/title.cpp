@@ -523,8 +523,8 @@ Destination transfer(const fs::path& data, const Args& args) {
     const auto path = asset(data, paths.at(args[3]), ".mps");
     auto map = read_map(path);
     const auto x = uint32_t(args[1]), y = uint32_t(args[2]);
-    if (x >= map.width || y >= map.height || map.width * map.height > 10'000 || map.layers > 16)
-        throw std::runtime_error("Destination outside preview limits");
+    if (x >= map.width || y >= map.height)
+        throw std::runtime_error("Destination outside map bounds");
     return {utf8(path.filename()), x, y, std::move(map), args[3]};
 }
 

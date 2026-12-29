@@ -610,9 +610,16 @@ role)"}}
         scene.update(100);
         require(scene.player_opacity() == 80 && scene.message == "done");
         scene.dismiss();
+        route_page.commands = {{201,0,{-2},{},Route{{},{{45,{-1}},{47,{6}},{45,{1000}}}}},
+                               {202,0}, {101,0,{},{"fade"}}};
+        scene.interact();
+        require(!scene.unsupported && scene.player_opacity() == 0);
+        scene.update(200);
+        require(scene.player_opacity() == 255 && scene.message == "fade");
+        scene.dismiss();
         route_page.commands = {{201,0,{-2},{},Route{{},{{45,{11}},{30,{7}}}}}};
         scene.interact();
-        require(scene.unsupported == 201 && scene.player_opacity() == 80);
+        require(scene.unsupported == 201 && scene.player_opacity() == 255);
     }
     {
         auto scene = w;
@@ -738,6 +745,24 @@ role)"}}
             {101, 0, {}, {R"(\v[21],\v[22],\v[23],\v[24])"}}};
         cprop.interact();
         require(!cprop.unsupported && cprop.message == "1,0,3,2");
+    }
+    {
+        // Character properties use the target event's current page, not the caller's.
+        auto scene = w;
+        auto& events = scene.place.map.events;
+        events.push_back(Event{923,"target",0,0,{Page{},Page{}}});
+        events.back().pages.back().shadow = 4;
+        events.push_back(Event{924,"empty",0,0,{}});
+        events.front().pages.front().commands = {
+            {124,0,{2000021,0x1000,923,12}},
+            {124,0,{2000022,0x1000,923,8}},
+            {124,0,{2000023,0x1000,924,12}},
+            {124,0,{2000024,0x1000,924,8}},
+            {173,0,{923,0}},
+            {124,0,{2000025,0x1000,923,12}},
+            {101,0,{},{R"(\v[21],\v[22],\v[23],\v[24],\v[25])"}}};
+        scene.interact();
+        require(!scene.unsupported && scene.message == "2,4,0,0,-1");
     }
     {
         auto zoom = w;
@@ -1433,6 +1458,22 @@ role)"}}
     require(w.waiting() && w.message.empty());
     w.update(90135);
     require(!w.waiting() && w.message == "4" && !w.unsupported);
+    // A skippable actor-local move/turn/flag route with no target cannot affect
+    // another actor or hold up a subsequent wait. Strict, wait, and malformed
+    // routes still fail.
+    const auto before_turn = w.facing;
+    run({{201,0,{17},{},Route{{0,0,0,0,0,2},{{8,{}},{11,{}}}}},
+         {202,0}, {101,0,{},{"continued"}}});
+    require(!w.unsupported && w.message == "continued" && !w.routed(17) && w.facing == before_turn);
+    run({{201,0,{20},{},Route{{0,0,0,0,0,2},{{37,{}},{0,{}},{36,{}}}}},
+         {202,0}, {101,0,{},{"door-closed"}}});
+    require(!w.unsupported && w.message == "door-closed" && !w.routed(20) && w.facing == before_turn);
+    run({{201,0,{17},{},Route{{0,0,0,0,0,2},{{8,{1}}}}}});
+    require(w.unsupported == 201);
+    run({{201,0,{17},{},Route{{0,0,0,0,0,2},{{47,{5}}}}}});
+    require(w.unsupported == 201);
+    run({{201,0,{17},{},Route{{0,0,0,0,0,2},{{99,{}}}}}});
+    require(w.unsupported == 201);
     run({{201,0,{17},{},Route{{},{ {9,{}} }}}});
     require(w.unsupported == 201);
     run({{270,0,{0x54}}});
@@ -2674,6 +2715,41 @@ role)"}}
     const auto directory = fs::temp_directory_path() / ("wolf-vm-" + std::to_string(std::random_device{}()));
     require(fs::create_directory(directory));
     struct Cleanup { fs::path dir; ~Cleanup() { std::error_code ec; fs::remove_all(dir,ec); } } cleanup{directory};
+    {
+        // Exercise the real transfer path with a synthetic legacy map. The
+        // omitted tile marker must still obey the allocation budget.
+        const auto root_map = directory / "transfer";
+        require(fs::create_directory(root_map));
+        Cleanup cleanup_map{root_map};
+        const auto maps = root_map / "MapData";
+        fs::create_directory(maps);
+        fs::create_directory(root_map / "BasicData");
+        fs::copy_file(data / "BasicData/SysDatabase.dat", root_map / "BasicData/SysDatabase.dat");
+        const auto fixture = maps / fs::u8path(w.place.name).filename();
+        auto write_map = [&](uint32_t width, uint32_t height) {
+            std::ofstream out(fixture, std::ios::binary);
+            const char header[25] = {0,0,0,0,0,0,0,0,0,0,'W','O','L','F','M',0,0,0,0,0,0x64,0,0,0,0x69};
+            out.write(header, sizeof header);
+            auto word = [&](uint32_t n) {
+                for (int i = 0; i < 4; ++i) out.put(char(n >> (8*i)));
+            };
+            word(1); out.put(0); // empty map name
+            word(0); word(width); word(height); word(0);
+            word(0xffffffffu); out.put(0x66);
+            require(out.good());
+        };
+        auto rejected = [&](int x, int y) {
+            try { transfer(root_map, {-1,x,y,1}); }
+            catch (const std::runtime_error&) { return true; }
+            return false;
+        };
+        write_map(128, 96);
+        const auto large = transfer(root_map, {-1,127,95,1});
+        require(large.map.tiles.size() == 128 * 96 * 3 && large.map.tile(127,95,2) == 0);
+        require(rejected(128,95) && rejected(127,96));
+        write_map(1025, 1024);
+        require(rejected(0,0));
+    }
     {
         const auto assets = directory / "Assets";
         fs::create_directories(assets / "Sounds");

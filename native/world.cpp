@@ -273,6 +273,10 @@ int World::character_value(int id, int property) const {
         if (found == events.end()) return -1;
         point = {int(found->x), int(found->y)};
         page = active_page(*found);
+        if (property == 12) {
+            if (erased_events.contains(found->id)) return -1;
+            return page ? int(page - found->pages.data()) + 1 : 0;
+        }
         const auto pose = event_pose(*found, page);
         half = pose.half;
         pixels = pose.pixels;
@@ -298,6 +302,8 @@ int World::character_value(int id, int property) const {
     case 5: return direction;
     case 6: return pixels.x + size/2 - camera_origin().x;
     case 7: return pixels.y + size - camera_origin().y;
+    case 8: return page ? page->shadow : 0;
+    case 12: return 0; // Party members have no event page.
     case 9:
         if (!inside(place.map, point)) break;
         for (auto l = place.map.layers; l; --l) {

@@ -1351,7 +1351,7 @@ bool World::compile_route(const Motion& actor, const Event* event, uint8_t flags
             if (code-50 >= config.patterns) return false;
             break;
         case 45:
-            if (arg < 0 || arg > 255) return false;
+            arg = std::clamp(arg, 0, 255);
             break;
         case 46:
             if (arg < 0 || arg >= 65535 || db.system.size() <= 3 ||
@@ -1430,7 +1430,19 @@ bool World::start_route(const Command& cmd) {
         auto& events = place.map.events;
         auto found = std::find_if(events.begin(),events.end(),
             [&](const auto& e) { return e.id == target_id; });
-        if (found == events.end()) return false;
+        if (found == events.end()) {
+            // A deleted or off-map actor (such as a door closed after a map
+            // transfer to a map with fewer events) has no pose or local flags
+            // to update. Only a finite, skippable route made entirely of
+            // zero-arg actor-local moves, turns, and state flags is inert.
+            // Keep diagnostics for unresolved self, side effects and waits.
+            return id >= 0 && flags == 2 && !steps.empty() &&
+                   std::all_of(steps.begin(), steps.end(), [](const Step& step) {
+                       return ((step.code >= 0 && step.code <= 11) ||
+                               (step.code >= 32 && step.code <= 43)) &&
+                              step.args.empty();
+                   });
+        }
         event = &*found;
         // Leading substitutions belong to the route target. Select its page
         // with the new values, committing only after the entire route validates.

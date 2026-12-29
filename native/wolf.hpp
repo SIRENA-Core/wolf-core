@@ -93,7 +93,7 @@ struct Page {
     std::array<std::int32_t, 4> variables{}, thresholds{};
     std::int32_t chip = -1;
     uint8_t direction = 2, pattern = 1, opacity = 255;
-    uint8_t range_x = 0, range_y = 0;
+    uint8_t shadow = 0, range_x = 0, range_y = 0;
     std::string graphic;
     uint8_t trigger;
     Route route;
