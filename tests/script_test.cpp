@@ -1213,6 +1213,28 @@ role)"}}
     run({{121,0,{count,1089000201,0,0}}});
     require(w.unsupported == 121);
 
+    // A computed index can refer to another record family. A numeric UDB
+    // lookup past the last row uses the project's logical field default.
+    w.db.user[89].defaults = {0,7,11};
+    run({{121,0,{count,12000,0,0}},
+         {250,0,{89,count,1,0x1200,count+1}},
+         {250,0,{89,count,2,0x1210,count+1}},
+         {101,0,{},{R"(\v[1])"}}});
+    require(!w.unsupported && w.message == "18" && w.db.user[89].numbers.size() == 2);
+    run({{250,0,{89,12000,1,0x200,4}}});
+    require(w.unsupported == 250);
+    run({{250,0,{89,12000,3,0x1200,count}}});
+    require(w.unsupported == 250);
+    run({{121,0,{count,-1,0,0}}, {250,0,{89,count,1,0x1200,count+1}}});
+    require(w.unsupported == 250);
+    w.db.system[89].defaults = w.db.user[89].defaults;
+    run({{250,0,{89,12000,1,0x1100,count}}});
+    require(w.unsupported == 250);
+    w.db.system[89].defaults.clear();
+    w.db.user[89].defaults.clear();
+    run({{250,0,{89,12000,1,0x1200,count}}});
+    require(w.unsupported == 250);
+
     // An early return unwinds only the current call, including a nested loop.
     w.db.common = {{0, "early", 0, 0, 0, {
         {179, 0, {2}}, {121, 1, {1600000, 7, 0, 0}}, {172, 1}, {498, 0}, {999, 0}
