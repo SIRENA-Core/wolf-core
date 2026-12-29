@@ -595,6 +595,22 @@ role)"}}
         require(!spin.unsupported);
         spin.update(50);
         require(!spin.unsupported);
+        // Common-event menu toggles lock movement with an empty repeating
+        // route and release it with an empty one-shot route.
+        auto hold_route = w;
+        hold_route.place.map.layers = 1;
+        hold_route.place.map.tiles.assign(size_t(hold_route.place.map.width)*hold_route.place.map.height,0);
+        hold_route.set.flags.at(hold_route.set.tile_index(0)) = 0;
+        hold_route.place.map.events.front().pages.front().commands = {
+            {201,0,{-2},{},Route{{3,3,3,0,3,1},{}}}};
+        hold_route.interact();
+        require(!hold_route.unsupported);
+        hold_route.update(100);
+        require(!hold_route.step(Facing::right));
+        hold_route.place.map.events.front().pages.front().commands = {
+            {201,0,{-2},{},Route{{3,3,3,0,3,0},{}}}};
+        hold_route.interact();
+        require(!hold_route.unsupported && hold_route.step(Facing::right));
         // A repeating approach route (code 17, flags=1) starting when already on
         // the player's tile waits 1 frame and retries instead of failing op=201.
         auto chase_same = w;
@@ -2589,7 +2605,7 @@ role)"}}
     run({{210,0,{500000,0x1000000,count}}, {101,0,{}, {R"(\v[0])"}}});
     require(w.message == "22" && w.player == Point{15,21} && !w.unsupported);
 
-    // Mutable DB out-of-row numeric reads return project defaults; writes stay strict.
+    // Mutable DB out-of-row numeric reads return project defaults; modern writes stay strict.
     {
         World dbtest(data, transfer(data,{-1,1,1,1}));
         dbtest.place.map.events = {event};
@@ -2608,6 +2624,17 @@ role)"}}
         };
         dbtest.interact();
         require(dbtest.unsupported == 250);
+        dbtest.dismiss();
+        dbtest.config.version = 0; // old Game.dat without explicit version
+        dbtest.place.map.events.front().pages.front().commands = {
+            {250,0,{5,oob_row,0,0,7}},
+            {250,0,{5,oob_row,0,0x1000,count}},
+            {101,0,{},{R"(\v[0])"}}
+        };
+        dbtest.interact();
+        require(!dbtest.unsupported && dbtest.message == "7" &&
+                dbtest.db.state[5].numbers.size() == size_t(oob_row)+1);
+        require(dbtest.db.state[5].numbers[oob_row-1][0] == dbtest.db.state[5].defaults[0]);
     }
 
     // String ops (122), string conditions (112), bitwise AND & string-to-int (121),
@@ -3160,6 +3187,14 @@ role)"}}
         v.db.user[89].strings = {{"old"}};
         vrun({{122,0,{1089000000,0},{"dbtext"}}, {122,0,{3000001,0x500},{}}, {101,0,{}, {R"(\s[1])"}}});
         require(v.db.user[89].strings[0][0] == "dbtext");
+        // Legacy indirect RHS may carry a direct typed DB string address.
+        vrun({{122,0,{1089000000,0},{"SystemGraphic/Window.png"}},
+              {122,0,{3000001,2,1089000000}},
+              {122,0,{3000002,0},{"pointer"}},
+              {121,0,{count,3000002,0,4}},
+              {122,0,{3000003,2,count}},
+              {101,0,{}, {R"(\s[1] \s[3])"}}});
+        require(!v.unsupported && v.message == "SystemGraphic/Window.png pointer");
         // Two-argument key control form and faded SE stop are accepted.
         vrun({{126,0,{0x10000000,130}}, {140,0,{-224,60,0,0}}, {101,0,{}, {"ok"}}});
         require(!v.unsupported && v.message == "ok");
@@ -3320,6 +3355,46 @@ role)"}}
             chase.update(ms);
         require(!chase.unsupported && chase.message == "caught" &&
                 chase.place.map.events.front().y >= 2);
+
+        // An autonomous through event may cross walls, but contact still fires
+        // on the frame it enters the player's position, not before arrival.
+        auto through_chase = qt;
+        through_chase.place.map.tiles.assign(25, 0);
+        through_chase.player = {2, 3};
+        Event ghost{};
+        ghost.id = 7;
+        ghost.x = 2;
+        ghost.y = 1;
+        Page ghost_page{};
+        ghost_page.trigger = 4;
+        ghost_page.graphic = "actor.png";
+        ghost_page.route.settings = {3, 2, 0, 1, 43, 3};
+        ghost_page.route.steps = {{17,{}}};
+        ghost_page.commands = {{101, 0, {}, {"through caught"}}};
+        ghost.pages.push_back(std::move(ghost_page));
+        through_chase.place.map.events = {ghost};
+        for (uint64_t ms = 100; ms <= 4000 && through_chase.message.empty(); ms += 50)
+            through_chase.update(ms);
+        require(!through_chase.unsupported && through_chase.message == "through caught" &&
+                through_chase.place.map.events.front().y == 3);
+        // A teleported chaser can start its approach already overlapping.
+        auto overlap_chase = qt;
+        overlap_chase.place.map.tiles.assign(25, 0);
+        overlap_chase.player = {2, 3};
+        Event overlap_ghost = ghost;
+        overlap_ghost.y = 3;
+        overlap_chase.place.map.events = {std::move(overlap_ghost)};
+        for (uint64_t ms = 100; ms <= 1000 && overlap_chase.message.empty(); ms += 50)
+            overlap_chase.update(ms);
+        require(!overlap_chase.unsupported && overlap_chase.message == "through caught");
+        auto floor_chase = qt;
+        floor_chase.place.map.tiles.assign(25, 0);
+        floor_chase.player = {2, 3};
+        ghost.pages.front().trigger = 3;
+        floor_chase.place.map.events = {std::move(ghost)};
+        for (uint64_t ms = 100; ms <= 4000; ms += 50) floor_chase.update(ms);
+        require(!floor_chase.unsupported && floor_chase.message.empty() &&
+                floor_chase.place.map.events.front().y == 3);
 
         // op=124 character property 4 returns character altitude (0 on ground).
         vrun({{124, 0, {2000018, 0x1200, -2, 4}},

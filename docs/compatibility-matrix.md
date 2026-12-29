@@ -34,6 +34,7 @@ Last updated: 2026-12-21
 | 12 | 《孤岛的人鱼》 CN | WOLF 2.10, DX `Data.wolf`, CN | 640×480 | Windows (`wolf-preview`) | Blind test: title & audio (`--startup-test` PASS); intro did not reach free movement within 30k auto-confirm frames | Title PASS; intro flow pending |
 | 13 | 《幸福的黑猫》 CN | WOLF 2.10, DX `Data.wolf`, CN | 640×480 | Windows (`wolf-preview`) | Blind test: title & audio (`--startup-test` PASS); cleared `121`, reached map movement (`160ms` fixed probe step too short for hero speed/event) | Title & map entry PASS; step timing check pending |
 | 14 | 《丧尸千金与魔法使》 CN | WOLF 2.10, DX `Data.wolf`, CN | 640×480 | Windows (`wolf-preview`) | Blind test: title & audio (`--startup-test` PASS); gameplay paused at Map 18 opcode `201` (`args 1`) | Title PASS; opcode `201` variant gap |
+| 15 | 《鬼游》 CN | 130427, Data.wolf | 640×480 | Windows, headless | Easy mode, all four doll parts, warehouse bat, rooftop, shrine epilogue, END5 TRUE END and return to title. 22 scripts, 118952 frames, 7336 inputs. | PASS on fix/onigokko. Android and END6 untested. |
 
 ### Mad Father v2.01, MuMu direct debug launch (2026-12-17)
 
