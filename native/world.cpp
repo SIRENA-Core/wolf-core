@@ -861,7 +861,8 @@ bool World::transfer_player(PlayerTransfer target) {
     }
     if (!on_map() || next.map.tileset != place.map.tileset)
         set = read_tileset(data, next.map.tileset);
-    if (place.map_id != next.map_id) {
+    const bool changed_map = !on_map() || place.map_id != next.map_id;
+    if (changed_map) {
         // A caller can resume through nested common events and waits
         // on several maps before its original event page returns.
         if (!frames.empty() && frames.front().origin_map.empty())
@@ -880,7 +881,9 @@ bool World::transfer_player(PlayerTransfer target) {
     place = std::move(next);
     title_scene = false;
     holding_black = false;
-    map_tasks.clear();
+    // Same-map reposition must not restart a parallel page before it
+    // executes the commands after the transfer (often a self-switch).
+    if (changed_map) map_tasks.clear();
     reserved_events.clear();
     scroll.reset();
     motion.actions.clear();
@@ -1045,6 +1048,7 @@ void World::touch_event(Point target, std::optional<Point> from) {
     if (stopped()) return;
     if (talking()) return; // do not replace the blocking interpreter during 230
     if (!inside(place.map,target)) return;
+    const Event* exact_area_event = nullptr;
     const Event* range_event = nullptr;
     const Event* floor_event = nullptr;
     const Point target_half{2*target.x + motion.remainder.x, 2*target.y + motion.remainder.y};
@@ -1081,7 +1085,14 @@ void World::touch_event(Point target, std::optional<Point> from) {
                                      (grid && covers(old,{})) ||
                                      (shifted_floor && old == event_tile))) continue;
             if (precise) {
-                if (half == target_half) return trigger(e);
+                if (half == target_half) {
+                    // A point trigger can be enabled by a wider zone at
+                    // the same anchor. Preserve reverse map order within
+                    // each group, but let the precise point run first.
+                    if (!page.range_x && !page.range_y) return trigger(e);
+                    if (!exact_area_event) exact_area_event = &e;
+                    continue;
+                }
                 if (!range_event) range_event = &e;
             } else if (!floor_event) floor_event = &e;
         } else {
@@ -1091,11 +1102,19 @@ void World::touch_event(Point target, std::optional<Point> from) {
             const Point tile{int(e.x),int(e.y)};
             if (solid_actor(e,page) || tile == target ||
                 (inside(place.map,tile) && blocked(place.map,set,tile) == 15)) {
-                if (half == target_half) return trigger(e);
+                if (half == target_half) {
+                    // A point trigger can be enabled by a wider zone at
+                    // the same anchor. Preserve reverse map order within
+                    // each group, but let the precise point run first.
+                    if (!page.range_x && !page.range_y) return trigger(e);
+                    if (!exact_area_event) exact_area_event = &e;
+                    continue;
+                }
                 if (!range_event) range_event = &e;
             }
         }
     }
+    if (exact_area_event) return trigger(*exact_area_event);
     if (range_event) return trigger(*range_event);
     if (floor_event) trigger(*floor_event);
 }

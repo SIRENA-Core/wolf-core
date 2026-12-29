@@ -3028,6 +3028,26 @@ role)"}}
             require(!jump.unsupported && jump.parallel_issues.empty());
             require(jump.player == Point{3,2} && jump.global_number(42) == 0);
         }
+        // Repositioning within the same map must keep a parallel page's
+        // continuation so its post-transfer self-switch is not lost.
+        {
+            auto reposition = World::choose_title(res_title, 0);
+            reposition.dismiss();
+            reposition.db.common.clear();
+            reposition.place = transfer(data, {-1, 1, 1, 1});
+            Event sender{778, "reposition", 2, 2, {Page{}}};
+            sender.pages.front().trigger = 2;
+            sender.pages.front().commands = {
+                {130,0,{-1,3,2,-1,0}}, {180,0,{2}},
+                {121,0,{2000042,1,0,0}}, {121,0,{1100000,1,0,0}}};
+            reposition.place.map.events = {sender};
+            reposition.advance_title(1);
+            require(!reposition.unsupported && reposition.player == Point{3,2});
+            // The fixture substitutes its in-memory event after map reload.
+            reposition.place.map.events = {sender};
+            reposition.advance_title(5);
+            require(!reposition.unsupported && reposition.global_number(42) == 1);
+        }
         auto vm2 = World::choose_title(res_title, 0);
         vm2.dismiss();
         vm2.db.common = res.db.common;
@@ -3700,7 +3720,7 @@ role)"}}
         require(!v.unsupported && v.message == "0,42");
 
         // Exact-anchor touch event (lower ID) overrides a wide range_x/range_y touch zone
-        // (higher ID), while same-anchor overlaps still prefer the higher event ID.
+        // (higher ID), while equal-range overlaps still prefer the higher event ID.
         auto touch_prio = v;
         touch_prio.dismiss();
         touch_prio.place.map.layers = 1;
@@ -3737,6 +3757,29 @@ role)"}}
         touch_prio.arrive_half({0, 4});
         require(!touch_prio.unsupported && touch_prio.message == "wide_zone");
 
+        // A precise point and a wide trigger may share the same anchor.
+        // When the point is newly enabled by the surrounding zone, touching
+        // that exact point should execute the point, not re-run the zone.
+        touch_prio.dismiss();
+        touch_prio.place.map.events[1].x = 0;
+        require(touch_prio.step(Facing::left));
+        touch_prio.arrive_half({2, 4});
+        require(!touch_prio.unsupported && touch_prio.message == "exact_warp");
+        touch_prio.dismiss();
+        require(touch_prio.step(Facing::right));
+        touch_prio.arrive_half({0, 4});
+        require(!touch_prio.unsupported && touch_prio.message == "wide_zone");
+        touch_prio.dismiss();
+        touch_prio.place.map.tiles.at(2) = 1;
+        touch_prio.set.flags.resize(3);
+        touch_prio.set.flags.at(touch_prio.set.tile_index(1)) = 15;
+        require(!touch_prio.step(Facing::left));
+        require(!touch_prio.unsupported && touch_prio.message == "exact_warp");
+        touch_prio.dismiss();
+        touch_prio.place.map.events[1].pages[0].range_x = 0;
+        touch_prio.place.map.events[1].pages[0].range_y = 0;
+        require(!touch_prio.step(Facing::left));
+        require(!touch_prio.unsupported && touch_prio.message == "wide_zone");
         // op=250 row-name resolution follows linked_table into db.user row_names.
         {
             World lw = v;
