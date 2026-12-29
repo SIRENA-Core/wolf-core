@@ -127,6 +127,7 @@ struct TileSet {
 };
 
 fs::path asset(const fs::path& data, std::string name, const char* suffix);
+std::string audio_extension(const std::string& name);
 fs::path audio_asset(const fs::path& data, const std::string& name);
 fs::path picture_asset(const fs::path& data, const std::string& name);
 std::pair<int, int> image_dimensions(const fs::path& path);
@@ -298,6 +299,8 @@ struct Sound {
     int frame = 0;
     int fade = 0;
     int seek_ms = 0;
+    bool loop = true; // Direct BGM/BGS requests can specify one-shot playback.
+    int loop_start_ms = 0; // Explicit restart position for PCM music streams.
 };
 struct ScriptIssue {
     uint32_t common_id;

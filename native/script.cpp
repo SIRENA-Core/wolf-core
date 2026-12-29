@@ -1166,7 +1166,7 @@ bool World::compile_route(const Motion& actor, const Event* event, uint8_t flags
         const auto& step = steps[i];
         int code = step.code;
         const bool keep_direction = code == 20;
-        const bool unary = (code >= 29 && code <= 31) || (code >= 44 && code <= 47) || code == 53;
+        const bool unary = (code >= 29 && code <= 31) || (code >= 44 && code <= 47) || code == 53 || code == 58;
         const bool binary = code == 21 || code == 28 || code == 54 || code == 55;
         if (step.args.size() != (unary ? 1u : binary ? 2u : 0u)) return false;
         int alternates[2] = {-1, -1};
@@ -1336,6 +1336,9 @@ bool World::compile_route(const Motion& actor, const Event* event, uint8_t flags
             duration = arg;
             break;
         case 48: case 49: width = code - 47; break;
+        case 58:
+            if (arg < -32767 || arg > 32767) return false;
+            break;
         default: return false;
         }
         const auto end = at + uint64_t(duration)*1000;
@@ -1730,6 +1733,7 @@ void World::advance_actor(Motion& state, Event* event, std::optional<size_t> fol
             else hero = db.system.at(8).strings.at(a.arg).at(0);
             break;
         case 45: state.opacity = a.arg; break;
+        case 58: state.height_offset = a.arg; break;
         case 46:
             if (!sound({140,0,{(a.arg<<8)|32,0,0,0},{},{},{}},db.system)) {
                 unsupported = 201;
@@ -1833,12 +1837,12 @@ Point World::route_pixels(const Motion& state, Point pos, bool is_player) const 
 }
 
 int World::route_height(const Motion& state) const {
-    if (state.next >= state.actions.size()) return 0;
+    if (state.next >= state.actions.size()) return state.height_offset;
     const auto& a = state.actions[state.next];
-    if (a.code != 21 || clock < a.at || clock >= a.end) return 0;
+    if (a.code != 21 || clock < a.at || clock >= a.end) return state.height_offset;
     const auto frame = int((clock-a.at)/1000);
     const auto length = int((a.end-a.at)/1000);
-    return frame * (length-frame) * 3 / (160/config.tile_size);
+    return state.height_offset + frame * (length-frame) * 3 / (160/config.tile_size);
 }
 
 int World::route_pattern(const Motion& state, int fallback) const {
@@ -2509,7 +2513,15 @@ bool World::sound(const Command& cmd, const std::vector<Table>& system) {
         cue.volume = value(a[4]);
         cue.pitch = value(a[5]);
         if (effect && a.size() >= 7) cue.pan = value(a[6]);
-        if (!effect && a.size() >= 7 && value(a[6])) return false; // custom loop point
+        if (!effect && a.size() >= 7) {
+            const int loop = value(a[6]);
+            if (loop < -2 || loop == -1 || loop > 36000000) return false;
+            // For MIDI this field is a key transposition, not a PCM loop point.
+            // Keep nonzero MIDI transposition diagnostic until implemented.
+            if (loop > 0 && audio_extension(cue.file) == ".mid") return false;
+            cue.loop = loop != -2;
+            cue.loop_start_ms = std::max(0, loop);
+        }
     } else if (source <= 1 || (bits >> 8) == 0xffffff) {
         const int id = source == 1 ? value(a[2]) : int((bits >> 8) & 65535);
         if (id == -1 || id == 65535) {
@@ -2542,8 +2554,7 @@ bool World::sound(const Command& cmd, const std::vector<Table>& system) {
     if (effect && cue.fade && (cue.pan || cue.file.empty())) return false;
     if (!cue.pitch) cue.pitch = 100;
     if (!cue.volume && (source < 2 || effect)) cue.volume = 100;
-    if (!cue.file.ends_with(".ogg") && !cue.file.ends_with(".mp3") &&
-        !cue.file.ends_with(".wav") && !cue.file.ends_with(".mid")) return false;
+    if (audio_extension(cue.file).empty()) return false;
     if (cue.pitch < 10 || cue.pitch > 400) return false;
     cue.volume = std::clamp(cue.volume, 0, 100);
     cue.pan = std::clamp(cue.pan, -255, 255);

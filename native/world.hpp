@@ -289,6 +289,7 @@ private:
         bool through = false, fixed = false, above = false, animate = true, idle = false;
         uint64_t idle_start = 0;
         int speed = 3, animation_speed = 3, width = 0, opacity = 255, pattern = 1;
+        int height_offset = 0; // Route 58, in pixels; does not alter tile occupancy.
         int direction = 2;
         std::optional<std::string> graphic;
         size_t page = 0;

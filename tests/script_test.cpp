@@ -1830,6 +1830,28 @@ role)"}}
         require(flight.message == "still here");
     }
 
+    // Route 58 changes the persistent visual height, not logical occupancy.
+    {
+        World raised(data,transfer(data,{-1,1,1,1}));
+        Event trigger{4,"trigger",1,2,{Page{}}};
+        Event target{12,"raised",2,2,{Page{}}};
+        trigger.pages.front().commands = {
+            {201,0,{12},{},Route{{},{{58,{10}},{47,{6}},{58,{-4}}}}},
+            {201,0,{-2},{},Route{{},{{58,{7}}}}}
+        };
+        raised.place.map.events = {trigger,target};
+        raised.player = {1,1}; raised.facing = Facing::down;
+        raised.interact();
+        const auto& actor = raised.place.map.events.back();
+        require(!raised.unsupported && raised.jump_height() == 7);
+        auto pose = raised.event_pose(actor,raised.active_page(actor));
+        require(pose.half == Point{4,4} && pose.pixels.y == 2*raised.config.tile_size-10);
+        raised.update(100);
+        const auto after = raised.event_pose(actor,raised.active_page(actor));
+        require(!raised.unsupported && after.half == Point{4,4} &&
+                after.pixels.y == 2*raised.config.tile_size+4);
+    }
+
     // The extra half-step below a front-facing event must not steal an
     // interaction from a later event occupying the target cell.
     {
@@ -3091,6 +3113,32 @@ role)"}}
         require(!gauge.unsupported && !gauge.layers().empty() &&
                 gauge.layers().back().tone == std::array<int,3>{110,7,45} &&
                 !gauge.sounds.empty() && gauge.sounds.back().file == "BGM/Battle01_Juno.mid");
+        script(gauge,{{140,0,{0x2000000,0,0,0,80,100,0},{"BGM/Theme.MID"}},
+                      {140,0,{0x2000000,0,0,0,100,100,-2},{"BGM/OneShot.MID"}}});
+        require(!gauge.unsupported && gauge.sounds.size() >= 2 &&
+                gauge.sounds[gauge.sounds.size() - 2].file == "BGM/Theme.MID" &&
+                gauge.sounds[gauge.sounds.size() - 2].loop &&
+                gauge.sounds.back().file == "BGM/OneShot.MID" &&
+                !gauge.sounds.back().loop);
+        require(audio_extension("BGM/test.Mp3") == ".mp3" &&
+                audio_extension("SE/test.OGG") == ".ogg" &&
+                audio_extension("bad.mid.bak").empty());
+        auto custom_loop = session();
+        script(custom_loop,{{140,0,{0x2000000,30,0,0,100,100,100},{"BGM/Custom.ogg"}},
+                            {140,0,{0x2000010,0,0,0,80,120,1250},{"BGS/Custom.wav"}}});
+        require(!custom_loop.unsupported && custom_loop.sounds.size() >= 2);
+        const auto& bgm_loop = custom_loop.sounds[custom_loop.sounds.size() - 2];
+        const auto& bgs_loop = custom_loop.sounds.back();
+        require(bgm_loop.channel == SoundChannel::music && bgm_loop.loop &&
+                bgm_loop.loop_start_ms == 100 && bgm_loop.fade == 30);
+        require(bgs_loop.channel == SoundChannel::ambience && bgs_loop.loop &&
+                bgs_loop.loop_start_ms == 1250 && bgs_loop.pitch == 120);
+        auto midi_key = session();
+        script(midi_key,{{140,0,{0x2000000,0,0,0,80,100,500},{"BGM/Custom.mid"}}});
+        require(midi_key.unsupported == 140);
+        auto invalid_loop = session();
+        script(invalid_loop,{{140,0,{0x2000000,0,0,0,80,100,36000001},{"BGM/Custom.mp3"}}});
+        require(invalid_loop.unsupported == 140);
         script(gauge,{{150,0,{48,5,0,0,8,1,255,10,10,100,0},{"<GRADX-399-119>"}}});
         require(!gauge.unsupported && gauge.layers().back().empty_shape() &&
                 gauge.layers().back().window_height == 8);
