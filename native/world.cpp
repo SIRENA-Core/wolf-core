@@ -1156,7 +1156,12 @@ void World::interact() {
     if (stopped()) return;
     if (continuous() && unsupported) return;
     if (awaiting_key()) return press(10);
-    if (waiting()) return;
+    if (waiting()) {
+        // A timed foreground wait stalls its script, but parallel events
+        // can still be listening for confirmation on the next frame.
+        if (continuous() && wake && !awaiting_text() && key_control[10] < 2) feed_key(10);
+        return;
+    }
     if (!talking() && key_control[10]) {
         if (continuous() && key_control[10] == 1) feed_key(10);
         return;

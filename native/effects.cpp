@@ -116,8 +116,9 @@ bool World::effect(const Command& cmd) {
             return true;
         }
         if (kind == 1) { // ColorCorrect
-            const std::array<int,3> tone{std::clamp(p0, 0, 255), std::clamp(p1, 0, 255), std::clamp(p2, 0, 255)};
-            if (p0 < -255 || p0 > 255 || p1 < -255 || p1 > 255 || p2 < -255 || p2 > 255) return false;
+            // Script operands may exceed the display range during a fade.
+            // Saturate each channel before interpolation, including variable operands.
+            const std::array<int,3> tone{std::clamp(p0, 0, 200), std::clamp(p1, 0, 200), std::clamp(p2, 0, 200)};
             for (auto& layer : startup_pictures) {
                 if (first <= layer.id && layer.id <= last) {
                     if (duration > 0) layer.tint = TitlePicture::Tint{now_frame, duration, layer.tone, tone};
