@@ -448,7 +448,9 @@ bool World::execute(const Command& cmd) {
                     return true;
                 }
             }
-            return false;
+            // A break outside a loop has no target in this event.
+            // Leave the caller's loop intact and continue with the next command.
+            return cmd.opcode == 171;
         case 178:
             // Resume non-picture rendering. The VM currently always draws
             // the live map (177 freeze is still unsupported), so resuming
