@@ -683,7 +683,19 @@ void World::trigger(const Event& event) {
     check_automatic = true;
     speaker = event.name;
     event_id = event.id;
-    frames.push_back({active_page(event)->commands, 0, 0});
+    const auto* page = active_page(event);
+    frames.push_back({page->commands, 0, 0});
+    // The action target faces the player only for this conversation.
+    // Keep the resting pose intact across waits and nested calls.
+    if (page->trigger == 0) {
+        const auto half = event_pose(event, page).half;
+        const auto hero = player_half();
+        const int dx = hero.x - half.x, dy = hero.y - half.y;
+        if (dx || dy) {
+            const int dir = std::abs(dx) > std::abs(dy) ? (dx < 0 ? 4 : 6) : (dy < 0 ? 8 : 2);
+            frames.front().interaction = InteractionFacing{event.id, size_t(page - event.pages.data()), dir};
+        }
+    }
     resume();
 }
 

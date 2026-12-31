@@ -1543,6 +1543,10 @@ bool World::start_route(const Command& cmd) {
     } else if (actor == &initial) {
         actor = &event_motion.insert_or_assign(event->id, std::move(initial)).first->second;
     } else if (!event) actor->direction = int(facing);
+    // A scripted route now controls the actor's facing.
+    if (event && !frames.empty() && frames.front().interaction &&
+        frames.front().interaction->event == event->id)
+        frames.front().interaction.reset();
     actor->actions = std::move(pending);
     actor->next = 0;
     actor->autonomous = false;
@@ -2049,14 +2053,23 @@ World::ActorPose World::event_pose(const Event& event, const Page* active) const
     // coordinates still belong to the map event.
     const auto remainder = it == event_motion.end() ? Point{} : it->second.remainder;
     const Point half{2*x+remainder.x,2*y+remainder.y};
-    if (it == event_motion.end() || owner != active)
-        return {half,{half.x*config.tile_size/2,half.y*config.tile_size/2},page.direction,page.pattern,
+    const bool has_motion = it != event_motion.end() && owner == active;
+    int direction = has_motion ? it->second.direction : page.direction;
+    const bool fixed = has_motion ? it->second.fixed : (page.route.settings[4] & 4) != 0;
+    if (!fixed && !frames.empty() && frames.front().origin_map.empty()) {
+        const auto& turn = frames.front().interaction;
+        if (turn && turn->event == event.id && turn->page < event.pages.size() &&
+            active == &event.pages[turn->page])
+            direction = turn->direction;
+    }
+    if (!has_motion)
+        return {half,{half.x*config.tile_size/2,half.y*config.tile_size/2},direction,page.pattern,
                 page.opacity,(page.route.settings[4]&16) != 0,page.graphic};
     const auto& state = it->second;
     auto pixels = route_pixels(state,half,false);
     const int height = route_height(state);
     pixels.y -= height;
-    return {half,pixels,state.direction,route_pattern(state,state.pattern),state.opacity,
+    return {half,pixels,direction,route_pattern(state,state.pattern),state.opacity,
             state.above,state.graphic ? *state.graphic : page.graphic,-1,height > 0};
 }
 

@@ -189,6 +189,11 @@ private:
     };
     std::map<uint32_t, std::array<int, 100>> common_values;
     std::map<uint32_t, std::array<std::string, 5>> common_strings;
+    struct InteractionFacing {
+        uint32_t event;
+        size_t page;
+        int direction;
+    };
     struct Frame {
         std::vector<Command> program;
         size_t pc;
@@ -197,6 +202,7 @@ private:
         int repeats = 0; // 0 = ordinary block, -1 = unbounded loop
         std::string origin_map{}; // event's self-variable scope across transfers
         std::optional<uint32_t> caller_event{};
+        std::optional<InteractionFacing> interaction{};
         bool call_boundary() const { return call || caller_event; }
     };
     struct KeyWait { int destination, mask, raw_key = 0; };
