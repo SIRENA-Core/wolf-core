@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/SIRENA-Core/wolf-core/actions/workflows/ci.yml/badge.svg)](https://github.com/SIRENA-Core/wolf-core/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/SIRENA-Core/wolf-core)](https://github.com/SIRENA-Core/wolf-core/releases)
-[![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+[![License](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C.svg)](CMakeLists.txt)
 [![CMake](https://img.shields.io/badge/CMake-3.22%2B-064F8C.svg)](CMakeLists.txt)
 
@@ -101,4 +101,4 @@ uv run --frozen python -m unittest discover -s tests -v
 ## 文档与许可
 
 - [宿主接入 API](docs/host-api.md) · [兼容矩阵](docs/compatibility-matrix.md) · [运行细节与探针示例](docs/runtime-notes.md) · [长期目标与验收记录](docs/compatibility-goal.md)
-- [更新记录](CHANGELOG.md) · [Apache-2.0 许可证](LICENSE) · [第三方声明](NOTICE.md) · [依赖与参考来源](THIRD_PARTY_NOTICES.md)
+- [更新记录](CHANGELOG.md) · [AGPL-3.0 许可证](LICENSE) · [第三方声明](NOTICE.md) · [依赖与参考来源](THIRD_PARTY_NOTICES.md)

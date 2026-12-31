@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/SIRENA-Core/wolf-core/actions/workflows/ci.yml/badge.svg)](https://github.com/SIRENA-Core/wolf-core/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/SIRENA-Core/wolf-core)](https://github.com/SIRENA-Core/wolf-core/releases)
-[![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+[![License](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C.svg)](CMakeLists.txt)
 [![CMake](https://img.shields.io/badge/CMake-3.22%2B-064F8C.svg)](CMakeLists.txt)
 
@@ -101,4 +101,4 @@ uv run --frozen python -m unittest discover -s tests -v
 ## Documentation & Licenses
 
 - [Host Integration API](docs/host-api.md) · [Compatibility Matrix](docs/compatibility-matrix.md) · [Runtime Notes](docs/runtime-notes.md) · [Compatibility Goal](docs/compatibility-goal.md)
-- [Changelog](CHANGELOG.md) · [Apache-2.0 License](LICENSE) · [Third-Party Notices](NOTICE.md) · [Dependencies & References](THIRD_PARTY_NOTICES.md)
+- [Changelog](CHANGELOG.md) · [AGPL-3.0 License](LICENSE) · [Third-Party Notices](NOTICE.md) · [Dependencies & References](THIRD_PARTY_NOTICES.md)

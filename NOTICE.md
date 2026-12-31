@@ -2,7 +2,7 @@
 
 Copyright 2026 wolf-core contributors
 
-本项目的原创代码采用 [Apache License 2.0](LICENSE)。下列组件保留各自的版权和许可。版本及校验值以 [CMakeLists.txt](CMakeLists.txt) 为准。
+本项目的原创代码采用 [GNU Affero General Public License 第 3 版（AGPL-3.0）](LICENSE)。下列组件保留各自的版权和许可。版本及校验值以 [CMakeLists.txt](CMakeLists.txt) 为准。
 
 | 构建目标 | 组件与许可文本 |
 | --- | --- |
