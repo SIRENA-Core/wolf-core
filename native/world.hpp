@@ -69,6 +69,8 @@ struct World {
     int face_id() const { return sys.contains(0) ? sys.at(0) : 0; }
     std::vector<Choice> options;
     std::optional<Choice> cancel_option;
+    std::optional<Choice> forced_choice;
+    bool forced_choice_pending = false;
     int cancel_mode = 1;
     size_t selection = 0;
     void cancel_choice();

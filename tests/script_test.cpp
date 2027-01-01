@@ -196,6 +196,30 @@ void test(const fs::path& root) {
         key.press(10);
         require(key.message == "confirmed");
     }
+    // A timed choice is interrupted only by a separate parallel event. Its
+    // forced-stop branch sees the selected cursor in Sys20, never a normal branch.
+    {
+        auto select = caller;
+        select.pages.front().commands = {
+            {102,0,{1},{"start"}}, {401,0,{2}},
+            {102,1,{0x412},{"dodge","stay"}},
+            {401,1,{2}}, {121,2,{2000050,1,0,4}},
+            {401,1,{3}}, {121,2,{2000050,2,0,4}},
+            {402,1,{102}}, {121,2,{2000050,9,0,4}},
+            {121,2,{2000051,9000020,0,0}}, {499,1},
+            {101,1,{},{"after"}}, {499,0}};
+        Event timer{43,"choice timer",0,0,{Page{}}};
+        timer.pages.front().trigger = 2;
+        timer.pages.front().commands = {{180,0,{2}}, {104,0}, {104,0}, {180,0,{30}}};
+        auto timed = World::title_event(select,system,{}, {timer});
+        auto interrupted = World::choose_title(timed,0);
+        require(interrupted.options.size() == 2);
+        interrupted.selection = 1;
+        interrupted.advance_title(3);
+        require(!interrupted.unsupported && interrupted.parallel_issues.empty() &&
+                interrupted.options.empty() && interrupted.global_number(50) == 9 &&
+                interrupted.global_number(51) == 1 && interrupted.message == "after");
+    }
     Event cursor{42,"cursor",0,0,{Page{}}};
     cursor.pages.front().trigger = 2;
     cursor.pages.front().commands = {{210,0,{500013,0}}};

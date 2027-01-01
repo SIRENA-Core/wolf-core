@@ -392,6 +392,22 @@ bool World::execute(const Command& cmd) {
     try {
         switch (cmd.opcode) {
         case 99: case 103: case 106: case 107: return true; // editor checkpoint, comment, or debug text
+        case 104:
+            if (!cmd.args.empty() || !cmd.texts.empty() || cmd.route) return false;
+            // A separate parallel event may end the displayed choice; the
+            // foreground frame stack is borrowed by the task until the pulse
+            // completes. Do not select a numbered branch or run it in this task.
+            if (in_parallel && foreground_busy && !options.empty()) {
+                sys[20] = int(selection);
+                sys[7] = 0;
+                options.clear();
+                cancel_option.reset();
+                selection = 0;
+                message.clear();
+                message_centered = false;
+                forced_choice_pending = true;
+            }
+            return true;
         case 105:
             if (!cmd.args.empty() || !cmd.texts.empty() || cmd.route) return false;
             // Only parallel events can interrupt a displayed message. Their
@@ -2189,6 +2205,16 @@ void World::parallel_frame(std::vector<ScriptIssue>& issues, unsigned& budget) {
             task.stack.push_back({page->commands,0,0});
         }
         run_parallel(task,event.id,issues,budget);
+    }
+    if (forced_choice_pending) {
+        forced_choice_pending = false;
+        if (!unsupported && !stopped() && !frames.empty()) {
+            const int indent = frames.back().indent + 1;
+            if (forced_choice && !forced_choice->commands.empty())
+                frames.push_back({std::move(forced_choice->commands), 0, indent});
+            forced_choice.reset();
+            run_commands(budget);
+        } else forced_choice.reset();
     }
     if (pending_transfer) {
         const auto target = *pending_transfer;

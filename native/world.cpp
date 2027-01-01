@@ -673,6 +673,8 @@ void World::dismiss() {
     message.clear();
     message_centered = false;
     options.clear();
+    forced_choice.reset();
+    forced_choice_pending = false;
     selection = 0;
     unsupported = 0;
     route_issue.reset();
@@ -725,6 +727,7 @@ void World::resume() {
         frames.push_back({std::move(options.at(selection).commands), 0, indent});
         options.clear();
         cancel_option.reset();
+        forced_choice.reset();
         selection = 0;
     }
     unsigned budget = 500000;
@@ -972,9 +975,10 @@ void World::run_commands(unsigned& budget, Parallel* task) {
         --budget;
         if (cmd.opcode == 102) {
             cancel_mode = cmd.args.empty() ? 1 : ((cmd.args[0] >> 4) & 15);
-            Choice cancel_branch;
-            options = read_choices(frame.program, frame.pc, &cancel_branch);
+            Choice cancel_branch, forced_branch;
+            options = read_choices(frame.program, frame.pc, &cancel_branch, &forced_branch);
             cancel_option = std::move(cancel_branch);
+            forced_choice = std::move(forced_branch);
             selection = size_t(std::clamp(sys[7], 0, int(options.size()) - 1));
             try {
                 begin_choices();
@@ -982,6 +986,7 @@ void World::run_commands(unsigned& budget, Parallel* task) {
             } catch (const std::invalid_argument&) {
                 options.clear();
                 cancel_option.reset();
+                forced_choice.reset();
                 unsupported = cmd.opcode;
             }
             return;
@@ -1140,6 +1145,7 @@ void World::cancel_choice() {
         if (cancel_option && !cancel_option->commands.empty())
             frames.push_back({std::move(cancel_option->commands), 0, indent});
         cancel_option.reset();
+        forced_choice.reset();
         options.clear();
         selection = 0;
         resume();
@@ -1148,6 +1154,7 @@ void World::cancel_choice() {
     if (cancel_mode >= 2 && size_t(cancel_mode - 2) < options.size()) {
         selection = size_t(cancel_mode - 2);
         cancel_option.reset();
+        forced_choice.reset();
         interact();
     }
 }

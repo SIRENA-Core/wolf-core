@@ -473,7 +473,7 @@ int choice_color(const std::vector<Table>& system, int index) {
 } // namespace
 
 std::vector<Choice> read_choices(const std::vector<Command>& commands, size_t& index,
-                                 Choice* cancel_out) {
+                                 Choice* cancel_out, Choice* forced_out) {
     const auto& menu = commands[index];
     auto count = menu.texts.size();
     if (!count || menu.args.empty() || size_t(menu.args[0] & 15) != count)
@@ -483,6 +483,7 @@ std::vector<Choice> read_choices(const std::vector<Command>& commands, size_t& i
     Choice* branch = nullptr;
     Choice cancel;
     Choice special;
+    Choice forced;
     for (size_t i = index + 1; i < commands.size(); ++i) {
         const auto& c = commands[i];
         if (c.indent > menu.indent && branch) {
@@ -496,13 +497,14 @@ std::vector<Choice> read_choices(const std::vector<Command>& commands, size_t& i
         }
         if (c.opcode == 402 && c.args.size() == 1) {
             // Special choice branch (Left=100, Right=101, Forced-Stop=102).
-            branch = &special;
-            special.commands.clear();
+            branch = c.args[0] == 102 ? &forced : &special;
+            branch->commands.clear();
             continue;
         }
         if (c.opcode == 499 && std::all_of(seen.begin(), seen.end(), [](bool x){ return x; })) {
             index = i + 1;
             if (cancel_out) *cancel_out = std::move(cancel);
+            if (forced_out) *forced_out = std::move(forced);
             return result;
         }
         // Sample menu branches are numbered from 2. Nested conditions use their own IDs.
@@ -722,7 +724,9 @@ Title World::evaluate_title(const Event& event, const Startup& startup) {
             return title;
         }
         if (cmd.opcode == 102) {
-            options = read_choices(frame.program, frame.pc);
+            Choice forced_branch;
+            options = read_choices(frame.program, frame.pc, nullptr, &forced_branch);
+            forced_choice = std::move(forced_branch);
             begin_choices();
             title.choices = options;
             for (size_t i = 0; i < title.choices.size(); ++i) {
