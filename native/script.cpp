@@ -1195,7 +1195,9 @@ bool World::compile_route(const Motion& actor, const Event* event, uint8_t flags
     bool pass = actor.through;
     auto route_rng = rng_state;
     auto at = start_at;
-    int heading = actor.direction;
+    // Ordinary movement updates facing before a forced player route begins.
+    // Other actors and followers retain their own independent direction.
+    int heading = &actor == &motion ? int(facing) : actor.direction;
     auto facing_of = [](int move) {
         static constexpr int values[] = {2, 4, 6, 8, 1, 3, 7, 9};
         return move >= 0 && move < 8 ? values[move] : 2;

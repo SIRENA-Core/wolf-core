@@ -2247,6 +2247,69 @@ role)"}}
         require(back.facing == Facing::up);
     }
 
+    // Relative player routes must start at the facing set by manual movement,
+    // not the actor direction cached by the previous scripted movement.
+    {
+        World walk(data,transfer(data,{-1,1,1,1}));
+        walk.place.map.width = 12;
+        walk.place.map.height = 12;
+        walk.place.map.tiles.assign(size_t(walk.place.map.layers)*144,0);
+        walk.set.flags.assign(64,0);
+        walk.config.step_width = 2;
+        walk.place.map.events.clear();
+        walk.player = {5,5};
+        require(walk.step(Facing::up));
+        walk.update(200);
+        Event action{1,"relative",5,4,{Page{}}};
+        action.pages.front().commands = {{201,0,{-2},{},Route{{3,3,3,0,0,2},{{20,{}}}}}};
+        walk.place.map.events = {action};
+        walk.interact();
+        walk.update(500);
+        require(walk.player == Point{5,5} && walk.facing == Facing::up && !walk.unsupported);
+        walk.place.map.events.clear();
+        require(walk.step(Facing::left));
+        walk.update(1000);
+        action.x = 4; action.y = 5;
+        action.pages.front().commands = {{201,0,{-2},{},Route{{3,3,3,0,0,2},{{19,{}}}}}};
+        walk.place.map.events = {action};
+        walk.interact();
+        walk.update(1500);
+        require(walk.player == Point{3,5} && walk.facing == Facing::left && !walk.unsupported);
+        walk.place.map.events.front().x = 3;
+        walk.place.map.events.front().pages.front().commands =
+            {{201,0,{-2},{},Route{{3,3,3,0,0,2},{{8,{}},{19,{}}}}}};
+        walk.interact();
+        walk.update(2000);
+        require(walk.player == Point{3,6} && walk.facing == Facing::down && !walk.unsupported);
+        // An independent event's own direction must still determine its
+        // relative route, irrespective of the player's current direction.
+        Event npc{2,"npc",7,7,{Page{}}};
+        npc.pages.front().direction = 6;
+        npc.pages.front().route.settings = {3,3,3,0,8,2};
+        walk.place.map.events.front().y = 6;
+        walk.place.map.events.front().pages.front().commands =
+            {{201,0,{2},{},Route{{3,3,3,0,0,2},{{19,{}}}}}};
+        walk.place.map.events.push_back(npc);
+        walk.interact();
+        walk.update(2500);
+        require(walk.place.map.events.back().x == 8 && walk.place.map.events.back().y == 7 &&
+                !walk.unsupported && walk.facing == Facing::down);
+        walk.db.system[8].strings = {{"guest.png"}};
+        walk.hero = "leader.png";
+        walk.place.map.events.front().pages.front().commands =
+            {{270,0,{36}}, {201,0,{-3},{},Route{{3,3,3,0,0,2},{{38,{}},{44,{0}},{10,{}}}}}};
+        walk.interact();
+        walk.update(3000);
+        const auto before = walk.routed_follower(0);
+        require(before && before->direction == 6);
+        walk.place.map.events.front().pages.front().commands =
+            {{201,0,{-3},{},Route{{3,3,3,0,0,2},{{19,{}}}}}};
+        walk.interact();
+        walk.update(3500);
+        const auto after = walk.routed_follower(0);
+        require(after && after->half == Point{before->half.x+2,before->half.y} &&
+                after->direction == 6 && walk.facing == Facing::down && !walk.unsupported);
+    }
     // Choice block containing special branch opcode 402 (e.g. Forced-Stop=102)
     // parses all numbered branches cleanly without throwing.
     {
