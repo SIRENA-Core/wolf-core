@@ -1187,7 +1187,7 @@ void World::interact() {
     }
     if (talking()) return resume();
     if (continuous()) feed_key(10);
-    auto action_at = [&](Point cell, bool front, bool allow_empty = true, bool exact = false) -> const Event* {
+    auto action_at = [&](Point cell, bool front, bool allow_empty = true, bool exact = false, bool wall_priority = false) -> const Event* {
         const int x = 2*cell.x + motion.remainder.x, y = 2*cell.y + motion.remainder.y;
         const Event* empty = nullptr;
         const Event* extended = nullptr;
@@ -1195,10 +1195,12 @@ void World::interact() {
             const auto* page = active_page(event);
             if (!page || page->trigger != 0) continue;
             const auto pos = event_pose(event,page).half;
-            // Only adjacent solid actors qualify for the exact-facing priority pass.
-            // A lower-ID transparent event at the same coordinate must not hide
-            // a solid one; both still retain map order when eligible.
-            if (exact && (pos.x != x || pos.y != y || !solid_actor(event,*page))) continue;
+            // Preserve candidate map order while filtering adjacent solid
+            // actors. An exact zero-range wall action also qualifies over
+            // underfoot non-anchor expansion, unlike a transparent floor event.
+            const bool wall_action = wall_priority && !page->range_x && !page->range_y;
+            if (exact && (pos.x != x || pos.y != y ||
+                          (!solid_actor(event,*page) && !wall_action))) continue;
             // The page's vertical footprint extends up from its feet.
             // Keep the symmetric interaction expansion separate.
             const int height = (page->route.settings[4] & 0x20) ? 1 : 0;
@@ -1221,8 +1223,14 @@ void World::interact() {
     // An explicit action on the exact facing tile has priority over an
     // overlapping action underfoot. A range-only or extended half-cell
     // match retains the legacy fallback order, so floor actions still work.
-    if (auto direct = action_at(target,true,false,true)) return trigger(*direct);
-    if (auto here = action_at(player,false,false)) return trigger(*here);
+    const auto* here = action_at(player,false,false);
+    const auto* hp = here ? active_page(*here) : nullptr;
+    const Point player_half{2*player.x+motion.remainder.x,2*player.y+motion.remainder.y};
+    const bool wall_priority = hp && (hp->range_x || hp->range_y) &&
+                               event_pose(*here,hp).half != player_half &&
+                               inside(place.map,target) && !can_stand(target,false);
+    if (auto direct = action_at(target,true,false,true,wall_priority)) return trigger(*direct);
+    if (here) return trigger(*here);
     auto e = action_at(target,true,false);
     if (!e && inside(place.map, target)) {
         const auto& m = place.map;

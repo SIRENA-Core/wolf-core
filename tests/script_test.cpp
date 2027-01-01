@@ -2074,6 +2074,43 @@ role)"}}
         require(overlap.message == "transparent"); // existing underfoot order
     }
 
+    // A wide pool-inspection zone may overlap an exact invisible action
+    // on a wall tile (e.g. valve). Preserve an exact floor action and
+    // broad-zone fallback when facing away.
+    {
+        World valve(data,transfer(data,{-1,1,1,1}));
+        valve.player = {4,4};
+        valve.facing = Facing::left;
+        valve.place.map.layers = 1;
+        valve.place.map.tiles.assign(size_t(valve.place.map.width)*valve.place.map.height,100000);
+        valve.set.flags.at(0) = 0;
+        valve.set.flags.at(valve.set.slots) = 15;
+        valve.place.map.tiles.at(size_t(3)*valve.place.map.height+4) = 0;
+        Page zone, front;
+        zone.range_x = 14;
+        zone.range_y = 8;
+        zone.route.settings[4] = 35;
+        zone.commands = {{101,0,{},{ "pool" }}};
+        front.route.settings[4] = 35;
+        front.commands = {{101,0,{},{ "valve" }}};
+        valve.place.map.events = {{2,"valve",3,4,{front}}, {11,"pool",1,1,{zone}}};
+        require(valve.can_stand(valve.player,false) && !valve.can_stand({3,4},false));
+        valve.interact();
+        require(valve.message == "valve");
+        valve.interact();
+        valve.facing = Facing::right;
+        valve.interact();
+        require(valve.message == "pool");
+        valve.interact();
+        valve.facing = Facing::left;
+        auto& area = valve.place.map.events.back();
+        area.x = 4;
+        area.y = 4;
+        area.pages.front().range_x = 0;
+        area.pages.front().range_y = 0;
+        valve.interact();
+        require(valve.message == "pool");
+    }
     // Legacy text decoder must take precedence over accidental UTF-8 validity
     // on non-ASCII bytes (e.g. GBK 0xC5 0xAE "女" also forms UTF-8 U+016E "Ů").
     {
