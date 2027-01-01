@@ -192,9 +192,15 @@ bool World::effect(const Command& cmd) {
         return true;
     }
     if (a[0] == 17) {
-        if (!duration || duration > 600 || x < -64 || x > 64 || y < -64 || y > 64 ||
-            z < 0 || z > 10000) return false;
+        if (duration > 600 || x < -64 || x > 64 || y < -64 || y > 64 ||
+            z < 0 || z > 10000 || (!duration && z)) return false;
         if (missing_actor) return true;
+        // Zero repetitions stop the target's vibration. The interval may be
+        // zero on a stop and must never become the divisor in Effects::offset.
+        if (!z) {
+            if (effects.vibrating == target) effects.vibration = {};
+            return true;
+        }
         effects.vibrating = target;
         effects.displacement = {x, y};
         effects.interval = duration;

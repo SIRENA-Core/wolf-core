@@ -1592,6 +1592,18 @@ role)"}}
         apply({290,0,{33,12,11,0,50,10,20}});
         require(!scene.unsupported && scene.effects.flashing == scene.current_event() &&
                 scene.effects.tint == std::array<int,3>{300,255,50});
+        // A stop can retain the displacement from the preceding vibration.
+        apply({290,0,{17,0,9,0,1,0,0}});
+        require(!scene.unsupported && scene.effects.offset(-2) == Point{2,1});
+        apply({290,0,{17,0,-2,0,2,1,0}});
+        require(!scene.unsupported && scene.effects.offset(-2) == Point{} &&
+                scene.effects.interval > 0 && !scene.effects.vibration.length);
+        apply({290,0,{17,1,9,0,1,0,4}});
+        require(!scene.unsupported && scene.effects.offset(9) == Point{1,0});
+        apply({290,0,{17,0,9,0,1,0,0}});
+        require(!scene.unsupported && scene.effects.offset(9) == Point{});
+        apply({290,0,{17,0,9,0,1,0,1}});
+        require(scene.unsupported == 290);
         apply({290,0,{17,0,11,0,0,3,3}});
         require(scene.unsupported == 290);
         apply({290,0,{1,12,11,0,301,10,20}});
