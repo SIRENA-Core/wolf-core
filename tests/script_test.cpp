@@ -1560,8 +1560,17 @@ role)"}}
         require(!scene.unsupported && scene.effects.flashing == scene.current_event() &&
                 scene.effects.tint == std::array<int,3>{300,255,50});
         require(scene.effects.flash.progress(scene.effects.now + 15000) == 0.5f);
-        apply({290,0,{1,30,-1,0,-1,0,0}});
+        apply({290,0,{1,5,9,0,100,-100,-100}});
+        require(!scene.unsupported && scene.effects.flashing == 9 &&
+                scene.effects.tint == std::array<int,3>{100,-100,-100});
+        require(scene.effects.flash.progress(scene.effects.now + 5000) == 1.f);
+        require(scene.effects.flash_base_color(1.f) == std::array<uint8_t,3>{255,0,0});
+        require(scene.effects.flash_base_color(0.5f) == std::array<uint8_t,3>{255,128,128});
+        require(scene.effects.flash_base_color(0.f) == std::array<uint8_t,3>{255,255,255});
+        apply({290,0,{1,30,-1,0,-101,0,0}});
         require(scene.unsupported == 290);
+        apply({290,0,{1,30,-1,0,300,255,50}});
+        require(!scene.unsupported);
         // An absent map event must not replace an active effect.
         apply({290,0,{17,2,11,0,0,3,3}});
         require(!scene.unsupported && scene.effects.vibrating == -2 && scene.effects.offset(11) == Point{});

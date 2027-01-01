@@ -41,6 +41,7 @@ struct Effects {
     static constexpr int64_t player = -2;
     int64_t flashing = 0, vibrating = 0;
     std::array<int, 3> tint{};
+    std::array<uint8_t,3> flash_base_color(float strength) const;
     int interval = 1;
     uint64_t now = 0;
     float scale() const;

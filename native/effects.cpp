@@ -41,6 +41,16 @@ Point Effects::offset() const {
     return shake_horizontal ? Point{shift,0} : Point{0,shift};
 }
 
+std::array<uint8_t,3> Effects::flash_base_color(float strength) const {
+    std::array<uint8_t,3> base{};
+    strength = std::clamp(strength, 0.f, 1.f);
+    for (size_t i = 0; i < base.size(); ++i) {
+        const float gain = 1.f + std::min(0, tint[i]) * strength / 100.f;
+        base[i] = uint8_t(std::lround(255.f * std::clamp(gain, 0.f, 1.f)));
+    }
+    return base;
+}
+
 Point Effects::offset(int64_t actor) const {
     if (actor != vibrating || vibration.progress(now) >= 1) return {};
     const int sign = (now - vibration.start) / (1000 * interval) % 2 ? -1 : 1;
@@ -187,7 +197,9 @@ bool World::effect(const Command& cmd) {
     if (a[0] == 1 || a[0] == 33) {
         // Additive character flash (0x01) and auto-flash/blink (0x21) gains can
         // exceed one full copy of the source sprite. Keep the gain until blending.
-        if (x < 0 || x > 300 || y < 0 || y > 300 || z < 0 || z > 300) return false;
+        // The documented character flash range includes -100 (black).
+        // Retain legacy positive gains up to 300, used by existing games.
+        if (x < -100 || x > 300 || y < -100 || y > 300 || z < -100 || z > 300) return false;
         if (missing_actor) return true;
         effects.tint = {x, y, z};
         effects.flashing = target;
