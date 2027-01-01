@@ -177,10 +177,13 @@ bool World::effect(const Command& cmd) {
         return true;
     }
     const int id = value(a[2]);
-    if (id < Effects::player) return false;
+    const auto slot = follower_slot(id);
+    if (id < Effects::player && !slot) return false;
     const int64_t target = id == -1 ? int64_t(event_id) : id;
-    const bool missing_actor = id >= 0 && std::none_of(place.map.events.begin(), place.map.events.end(),
-        [target](const Event& event) { return event.id == target; });
+    const bool missing_actor = slot
+        ? (*slot >= followers.size() || followers[*slot].empty())
+        : id >= 0 && std::none_of(place.map.events.begin(), place.map.events.end(),
+            [target](const Event& event) { return event.id == target; });
     if (a[0] == 1 || a[0] == 33) {
         // Additive character flash (0x01) and auto-flash/blink (0x21) gains can
         // exceed one full copy of the source sprite. Keep the gain until blending.

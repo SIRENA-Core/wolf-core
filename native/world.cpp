@@ -241,12 +241,12 @@ int World::character_value(int id, int property) const {
     const Page* page = nullptr;
     int altitude = jump_height();
     pixels.y -= altitude;
-    if (id <= -3 && id >= -7) {
+    if (auto slot = follower_slot(id)) {
         route = nullptr;
         altitude = 0;
         // Party slots use the same IDs as move routes. A gathered member
         // shares the leader's position until its first trail cell exists.
-        const auto index = size_t(-3-id);
+        const auto index = *slot;
         if (index >= followers.size() || followers[index].empty()) return -1;
         if (auto pose = routed_follower(index)) {
             route = &follower_motion.at(index).route;

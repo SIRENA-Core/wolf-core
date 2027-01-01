@@ -1609,7 +1609,19 @@ role)"}}
         require(scene.unsupported == 290);
         apply({290,0,{1,12,11,0,301,10,20}});
         require(scene.unsupported == 290);
+        scene.followers = {"partner.png", ""};
         apply({290,0,{17,2,-3,0,0,3,3}});
+        require(!scene.unsupported && scene.effects.offset(-3) == Point{0,3} &&
+                scene.effects.offset(-2) == Point{});
+        apply({290,0,{17,2,-4,0,3,0,3}});
+        require(!scene.unsupported && scene.effects.vibrating == -3);
+        apply({290,0,{17,2,-7,0,3,0,3}});
+        require(!scene.unsupported && scene.effects.vibrating == -3);
+        apply({290,0,{1,12,-3,0,30,40,50}});
+        require(!scene.unsupported && scene.effects.flashing == -3);
+        apply({290,0,{17,0,-3,0,1,0,0}});
+        require(!scene.unsupported && !scene.effects.vibration.length);
+        apply({290,0,{17,2,-8,0,0,3,3}});
         require(scene.unsupported == 290);
         Event follow{12,"automatic",0,0,{Page{}}};
         auto& automatic = follow.pages.front();
@@ -2718,6 +2730,55 @@ role)"}}
         group.interact();
         require(!group.unsupported && group.global_number(0) == 2 &&
                 group.global_number(1) == 6 && group.global_number(2) == -1);
+    }
+    {
+        struct FollowerScene : MapScene {
+            using MapScene::MapScene;
+            using MapScene::draw_map;
+            struct Row { int x, y; float flash; };
+            std::vector<Row> rows;
+            Point dimensions(const std::string&) override { return {48,96}; }
+            void blit(const std::string& file, int, int, int x, int y, int, int,
+                      uint8_t, float flash) override {
+                if (file == "partner.png") rows.push_back({x,y,flash});
+            }
+        } render(data,transfer(data,{-1,1,1,1}));
+        auto& game = render.world;
+        std::fill(game.place.map.tiles.begin(),game.place.map.tiles.end(),100000);
+        game.hero.clear();
+        game.followers = {"partner.png"};
+        game.place.map.events = {event};
+        auto& action = game.place.map.events.front();
+        require(game.step(Facing::right));
+        game.update(200);
+        require(!game.follower_trail().empty());
+        render.draw_map(320,240,200);
+        require(render.rows.size() == 1);
+        const auto before = render.rows[0];
+        render.rows.clear();
+        action.x = 3;
+        action.y = 1;
+        action.pages.front().commands = {{290,0,{17,2,-3,0,2,3,3}},
+                                         {290,0,{1,12,-3,0,100,100,100}}};
+        game.interact();
+        render.draw_map(320,240,200);
+        require(!game.unsupported && render.rows.size() == 1 &&
+                render.rows[0].x == before.x + 2 && render.rows[0].y == before.y + 3 &&
+                render.rows[0].flash > 0);
+        // Forced-route rendering must use the same follower selector.
+        render.rows.clear();
+        action.pages.front().commands = {{201,0,{-3},{},Route{{},{{47,{40}}}}}};
+        game.interact();
+        require(!game.unsupported && game.routed_follower(0));
+        game.effects.vibration = {};
+        render.draw_map(320,240,200);
+        require(render.rows.size() == 1);
+        const auto routed = render.rows[0];
+        render.rows.clear();
+        game.effects.vibration = {game.effects.now,6000};
+        render.draw_map(320,240,200);
+        require(render.rows.size() == 1 && render.rows[0].x == routed.x + 2 &&
+                render.rows[0].y == routed.y + 3 && render.rows[0].flash > 0);
     }
     {
         World party(data,transfer(data,{-1,1,1,1}));

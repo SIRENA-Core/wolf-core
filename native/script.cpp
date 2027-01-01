@@ -1435,8 +1435,8 @@ bool World::start_route(const Command& cmd) {
     Point target = player_half();
     std::optional<size_t> follower;
     Point origin{};
-    if (id <= -3 && id >= -7) {
-        follower = size_t(-3-id);
+    if (auto slot = follower_slot(id)) {
+        follower = *slot;
         // A script can assign a graphic to an initially empty party slot.
         if (auto it = follower_motion.find(*follower); it != follower_motion.end()) {
             actor = &it->second.route;

@@ -6,6 +6,13 @@
 namespace wolf {
 enum class Facing : int { down = 2, left = 4, right = 6, up = 8 };
 
+// WOLF's character selectors -3 through -7 identify party slots 0 through 4.
+inline std::optional<size_t> follower_slot(int id) {
+    if (id >= -7 && id <= -3) return size_t(-3 - id);
+    return {};
+}
+inline int64_t follower_actor_id(size_t slot) { return -3 - int64_t(slot); }
+
 struct Point {
     int x, y;
     bool operator==(const Point&) const = default;
