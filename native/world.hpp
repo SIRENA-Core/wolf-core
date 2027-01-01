@@ -207,6 +207,11 @@ private:
     int random_inclusive(int a, int b);
     int input_key = 0;
     int queued_key = 0;
+    // The input tick may already have run its parallel scripts in order to
+    // arbitrate a manual step against a scripted player displacement.
+    std::optional<uint64_t> direction_pulse_at;
+    bool direction_route_claimed = false;
+    bool poll_direction_route(int key);
     uint16_t held_keys = 0;
     std::array<bool, 200> keyboard_held{};
     int pointer_query_frame = -2;

@@ -3311,6 +3311,41 @@ role)"}}
         walking.interact();
         walking.advance_title(walk_frame+12);
         require(walking.message.empty());
+        // If a parallel event responds to the current directional key by
+        // ordering a forced player stride, that stride owns movement for
+        // the tick rather than applying a second, opposing voluntary stride.
+        auto reverse = walking;
+        reverse.db.common.clear();
+        reverse.place.map.width = 10;
+        reverse.place.map.height = 10;
+        reverse.place.map.layers = 1;
+        reverse.place.map.tiles.assign(100,0);
+        std::fill(reverse.set.flags.begin(), reverse.set.flags.end(), 0);
+        reverse.player = {5,5};
+        Event reverse_control{77,"reverse direction",0,0,{Page{}}};
+        reverse_control.pages.front().trigger = 2;
+        reverse_control.pages.front().commands = {
+            {123,0,{1100000,1}},
+            {111,0,{1,1100000,8,2}},{401,0,{1}},
+            {201,1,{-2},{},Route{{3,3,3,0,3,2},{{0,{}}}}},
+            {499,0,{}}
+        };
+        reverse.place.map.events = {reverse_control};
+        const auto reverse_start = reverse.player_half();
+        const auto reversed_move = reverse.step(Facing::up);
+        reverse.advance_title(walk_frame+32);
+        require(!reverse.unsupported && reverse.parallel_issues.empty() &&
+                reversed_move && reverse.player_half().x == reverse_start.x && reverse.player_half().y == reverse_start.y+1);
+        // Without a forced stride, a direction poll must not intercept
+        // normal input. This includes direction-driven menus and animation.
+        auto ordinary = reverse;
+        ordinary.place.map.events.clear();
+        ordinary.db.common.clear();
+        ordinary.player = {5,5};
+        const auto ordinary_start = ordinary.player_half();
+        require(ordinary.step(Facing::up));
+        ordinary.advance_title(walk_frame+64);
+        require(ordinary.player_half().x == ordinary_start.x && ordinary.player_half().y < ordinary_start.y);
         auto buttons = walking;
         buttons.place.map.events.clear();
         buttons.db.common = {

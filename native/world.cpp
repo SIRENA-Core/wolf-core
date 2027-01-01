@@ -560,6 +560,23 @@ bool World::player_moving() const {
            action.target != player_half();
 }
 
+bool World::poll_direction_route(int key) {
+    if (!continuous()) return false;
+    if (direction_pulse_at && *direction_pulse_at == clock)
+        return direction_route_claimed;
+    direction_pulse_at = clock;
+    direction_route_claimed = false;
+    const auto before = player_half();
+    const auto map_before = place.name;
+    unsigned budget = 500000;
+    queued_key = 0;
+    input_key = key;
+    parallel_frame(parallel_issues,budget);
+    input_key = 0;
+    return direction_route_claimed || player_half() != before ||
+           place.name != map_before || motion.end > clock;
+}
+
 bool World::step(Facing dir) {
     const bool route_hold = motion.repeat && motion.repeat_steps.size() == 1 &&
         motion.repeat_steps.front().code == 47;
@@ -567,7 +584,7 @@ bool World::step(Facing dir) {
     // Parallel events poll the direction even when the requested step
     // meets a wall. Mode 1 suppresses movement but still allows polling.
     const int control = key_control.at(size_t(dir));
-    if (continuous() && control < 2) feed_key(int(dir));
+    if (control < 2 && poll_direction_route(int(dir))) return true;
     if (control) return false;
     facing = dir;
     const auto from = player_half();
@@ -613,10 +630,8 @@ bool World::step_diagonal(Facing horizontal, Facing vertical) {
     if (!can_walk() || motion.end > clock || route_hold) return false;
     const int h_ctrl = key_control.at(size_t(horizontal));
     const int v_ctrl = key_control.at(size_t(vertical));
-    if (continuous()) {
-        if (h_ctrl < 2) feed_key(int(horizontal));
-        if (v_ctrl < 2) feed_key(int(vertical));
-    }
+    if (v_ctrl < 2 && poll_direction_route(int(vertical))) return true;
+    if (v_ctrl >= 2 && h_ctrl < 2 && poll_direction_route(int(horizontal))) return true;
     if (h_ctrl && v_ctrl) return false;
     if (h_ctrl) return step(vertical);
     if (v_ctrl) return step(horizontal);
