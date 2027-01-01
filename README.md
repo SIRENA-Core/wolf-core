@@ -20,6 +20,8 @@
 
 > Android 玩家或宿主开发者请前往 **[Tyranor-Next-WOLF](https://github.com/SIRENA-Core/Tyranor-Next-WOLF)**（通过 Git 子模块锁定本仓库提交，单独构建本仓库无需检出 Android 工程）。
 
+并行地图页在等待对白或选择时可占用前台交互，跨图后仍遵循地图页的生命周期；同图重定位及普通前台事件调用保留续跑。
+
 ## 架构概览
 
 <picture>

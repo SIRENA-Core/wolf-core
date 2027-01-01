@@ -1029,9 +1029,17 @@ void World::run_commands(unsigned& budget, Parallel* task) {
                 pending_transfer = pending;
                 return;
             }
-            if (pending && !transfer_player(*pending)) {
-                unsupported = opcode;
-                return;
+            if (pending) {
+                const auto previous_map = place.map_id;
+                const bool map_parallel = !frames.empty() && frames.front().parallel_map_origin;
+                if (!transfer_player(*pending)) {
+                    unsupported = opcode;
+                    return;
+                }
+                // A map parallel page promoted for a message/choice remains
+                // owned by its original map. Leaving it terminates its stack;
+                // ordinary foreground events and same-map transfers continue.
+                if (map_parallel && previous_map != place.map_id) frames.clear();
             }
             continue;
         }

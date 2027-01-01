@@ -197,6 +197,7 @@ private:
         int repeats = 0; // 0 = ordinary block, -1 = unbounded loop
         std::string origin_map{}; // event's self-variable scope across transfers
         std::optional<uint32_t> caller_event{};
+        bool parallel_map_origin = false; // promoted map page retains map lifetime
         bool call_boundary() const { return call || caller_event; }
     };
     struct KeyWait { int destination, mask, raw_key = 0; };

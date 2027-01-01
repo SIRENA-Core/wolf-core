@@ -3204,6 +3204,38 @@ role)"}}
             require(!jump.unsupported && jump.parallel_issues.empty());
             require(jump.player == Point{3,2} && jump.global_number(42) == 0);
         }
+        // A parallel map page can be promoted to foreground for dialogue. On
+        // transfer away, its map-owned continuation must still be discarded.
+        {
+            auto promoted = World::choose_title(res_title,0);
+            promoted.dismiss();
+            promoted.db.common.clear();
+            promoted.place = transfer(data,{-1,1,1,1});
+            Event sender{779,"promoted",2,2,{Page{}}};
+            sender.pages.front().trigger = 2;
+            sender.pages.front().commands = {{101,0,{},{"parallel dialogue"}},
+                {130,0,{-1,3,2,2,0}}, {121,0,{2000042,1,0,0}}};
+            promoted.place.map.events = {sender};
+            promoted.advance_title(1);
+            require(promoted.message == "parallel dialogue");
+            promoted.interact();
+            require(!promoted.unsupported && promoted.parallel_issues.empty());
+            require(promoted.place.map_id == 2 && promoted.player == Point{3,2});
+            require(promoted.global_number(42) == 0);
+
+            auto same_map = World::choose_title(res_title,0);
+            same_map.dismiss();
+            same_map.db.common.clear();
+            same_map.place = transfer(data,{-1,1,1,1});
+            sender.pages.front().commands[1].args = {-1,3,2,-1,0};
+            same_map.place.map.events = {sender};
+            same_map.advance_title(1);
+            require(same_map.message == "parallel dialogue");
+            same_map.interact();
+            require(!same_map.unsupported && same_map.parallel_issues.empty());
+            require(same_map.place.map_id == 1 && same_map.player == Point{3,2});
+            require(same_map.global_number(42) == 1);
+        }
         // Repositioning within the same map must keep a parallel page's
         // continuation so its post-transfer self-switch is not lost.
         {

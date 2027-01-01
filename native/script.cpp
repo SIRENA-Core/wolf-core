@@ -2187,6 +2187,7 @@ void World::parallel_frame(std::vector<ScriptIssue>& issues, unsigned& budget) {
         if (task.stack.empty()) {
             task.current_event = event.id;
             task.stack.push_back({page->commands,0,0});
+            task.stack.back().parallel_map_origin = true;
         }
         run_parallel(task,event.id,issues,budget);
     }
