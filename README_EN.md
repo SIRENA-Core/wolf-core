@@ -94,6 +94,8 @@ uv run --frozen python -m unittest discover -s tests -v
 
 ## Compatibility Scope & Notice
 
+- Keyboard control (command 126) accepts a single key or -1 for the entire keyboard. Mouse, gamepad and basic action permissions remain independent.
+
 - Command 126 controls keyboard and mouse permissions separately from basic actions. Gamepad permissions are tracked only. Parallel events can receive confirm input during foreground timed waits.
 
 - **Verified Scope**: Tested across the official 3.739 loose sample and a broad set of WOLF 2.x / 3.x projects (DX v3–v5, v8 archives and loose directories) covering title flows, map traversal, 8-direction movement & collision, dialogue layout, common/parallel events, basic combat, and save/load flows. Visual, audio, and script fidelity vary across engine versions and custom event systems.

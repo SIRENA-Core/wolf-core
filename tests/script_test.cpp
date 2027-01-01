@@ -3560,6 +3560,21 @@ role)"}}
         };
         gauge.interact();
         require(!gauge.unsupported && gauge.message == "0 136 0 135");
+        // Keyboard selector -1 covers every physical key. It does not alter
+        // the basic action mask, and a single key may be re-enabled first.
+        gauge.dismiss();
+        gauge.place.map.events.front().pages.front().commands = {
+            {126,0,{0x10000100,-1}},
+            {123,0,{count,0x1101,135}},
+            {126,0,{0x10000000,136}},
+            {123,0,{count+1,0x1101,136}},
+            {123,0,{count+2,0x1101,135}},
+            {126,0,{0x10000000,-1}},
+            {123,0,{count+3,0x1101,135}},
+            {101,0,{}, {R"(\v[0] \v[1] \v[2] \v[3])"}}
+        };
+        gauge.interact();
+        require(!gauge.unsupported && gauge.message == "0 136 0 135");
         gauge.set_keyboard_key(135,false);
         gauge.set_keyboard_key(136,false);
         // Returning call to a callee with result == -1 ignores writeback (Game.exe semantics).

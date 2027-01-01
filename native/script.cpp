@@ -952,6 +952,10 @@ bool World::control_keys(const Command& cmd) {
         if (device == 0) {
             if (cmd.args.size() != 2) return false;
             const int code = value(cmd.args[1]);
+            if (code == -1) {
+                keyboard_disabled.fill(deny);
+                return true;
+            }
             if (code < 100 || code > 299) return false;
             keyboard_disabled[code - 100] = deny;
         } else {
