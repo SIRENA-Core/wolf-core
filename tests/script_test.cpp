@@ -1578,9 +1578,34 @@ role)"}}
         require(!scene.unsupported && scene.effects.offset(9) == Point{1,0});
         apply({290,0,{17,0,9,0,1,0,0}});
         require(!scene.unsupported && scene.effects.offset(9) == Point{});
+        // A nonzero repeat count with zero period uses one render tick,
+        // the minimum representable interval; count zero remains a stop.
         apply({290,0,{17,0,9,0,1,0,1}});
-        require(scene.unsupported == 290);
-        apply({290,0,{17,0,11,0,0,3,3}});
+        require(!scene.unsupported && scene.effects.interval == 1 &&
+                scene.effects.vibration.length == 1000);
+        apply({290,0,{17,0,-1,0,0,3,3}});
+        require(!scene.unsupported && scene.effects.interval == 1 &&
+                scene.effects.vibration.length == 3000);
+        {
+            auto old_now = scene.effects.now;
+            const auto start = scene.effects.vibration.start;
+            const auto target = scene.effects.vibrating;
+            scene.effects.now = start;
+            require(scene.effects.offset(target) == Point{0,3});
+            scene.effects.now = start + 1000;
+            require(scene.effects.offset(target) == Point{0,-3});
+            scene.effects.now = start + 2000;
+            require(scene.effects.offset(target) == Point{0,3});
+            scene.effects.now = start + 3000;
+            require(scene.effects.offset(target) == Point{});
+            scene.effects.now = old_now;
+        }
+        apply({290,0,{17,0,11,0,0,3,3}}); // absent actor keeps current effect
+        require(!scene.unsupported && scene.effects.vibration.length == 3000 &&
+                scene.effects.vibrating == scene.current_event());
+        apply({290,0,{17,0,-1,0,0,0,0}}); // all-zero parameters stop target
+        require(!scene.unsupported && !scene.effects.vibration.length);
+        apply({290,0,{17,-1,11,0,0,3,3}});
         require(scene.unsupported == 290);
         apply({290,0,{1,12,11,0,301,10,20}});
         require(scene.unsupported == 290);

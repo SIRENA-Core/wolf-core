@@ -193,7 +193,7 @@ bool World::effect(const Command& cmd) {
     }
     if (a[0] == 17) {
         if (duration > 600 || x < -64 || x > 64 || y < -64 || y > 64 ||
-            z < 0 || z > 10000 || (!duration && z)) return false;
+            z < 0 || z > 10000) return false;
         if (missing_actor) return true;
         // Zero repetitions stop the target's vibration. The interval may be
         // zero on a stop and must never become the divisor in Effects::offset.
@@ -201,6 +201,10 @@ bool World::effect(const Command& cmd) {
             if (effects.vibrating == target) effects.vibration = {};
             return true;
         }
+        // A positive repeat count needs a representable interval. A zero
+        // authoring interval uses the fastest visual tick, just as the
+        // picture blink period has a one-frame lower bound.
+        duration = std::max(1, duration);
         effects.vibrating = target;
         effects.displacement = {x, y};
         effects.interval = duration;
