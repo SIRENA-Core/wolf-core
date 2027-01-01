@@ -7,6 +7,8 @@ namespace wolf {
 void MapScene::chip(uint32_t tile, int x, int y, uint64_t time, uint8_t opacity) {
     const int size = world.config.tile_size;
     if (tile < 100000) {
+        // Tile properties still apply when the tileset has no base image.
+        if (world.set.base.empty()) return;
         if (!base_size) base_size = dimensions(world.set.base);
         const int u = int(tile % 8) * size, v = int(tile / 8) * size;
         if (u + size > base_size->x || v + size > base_size->y) {

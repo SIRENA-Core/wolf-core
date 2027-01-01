@@ -1777,6 +1777,39 @@ role)"}}
     static_assert(valid_texture_size(512,16384) && !valid_texture_size(513,16384));
     static_assert(!valid_texture_size(32769,1) && !valid_texture_size(0,100));
 
+    // An unassigned base sheet contributes collision flags but no image.
+    {
+        struct TileScene : MapScene {
+            using MapScene::MapScene;
+            using MapScene::draw_map;
+            int lookups = 0, draws = 0;
+            Point dimensions(const std::string& file) override {
+                ++lookups;
+                require(file == "tiles");
+                return {256,256};
+            }
+            void blit(const std::string& file, int, int, int, int, int, int,
+                      uint8_t, float) override {
+                require(file == "tiles");
+                ++draws;
+            }
+        } scene(data,transfer(data,{-1,1,1,1}));
+        auto& game = scene.world;
+        game.hero.clear();
+        auto& map = game.place.map;
+        map.events.clear();
+        map.layers = 1;
+        map.tiles.assign(size_t(map.width)*map.height,1);
+        game.set.flags.at(game.set.tile_index(1)) = 0x01;
+        game.set.base.clear();
+        scene.draw_map(320,240,0);
+        require(scene.lookups == 0 && scene.draws == 0 && scene.missing_base_tiles().empty());
+        require(game.set.properties(1) == 0x01);
+        game.set.base = "tiles";
+        scene.draw_map(320,240,1);
+        require(scene.lookups == 1 && scene.draws > 0);
+    }
+
     // A non-divisible atlas keeps a constant stride through the last frame.
     {
         struct ProbeScene : MapScene {
