@@ -3147,29 +3147,29 @@ role)"}}
     run({{210,0,{500000,0x1000000,count}}, {101,0,{}, {R"(\v[0])"}}});
     require(w.message == "22" && w.player == Point{15,21} && !w.unsupported);
 
-    // Mutable DB out-of-row numeric reads return project defaults; modern writes stay strict.
-    {
+    // CDB allocation on a genuine write, including variable row selectors,
+    // is supported across engine versions. Ver3.19 removed automatic growth
+    // from out-of-range reads, not writes.
+    for (int version : {369, 0}) {
         World dbtest(data, transfer(data,{-1,1,1,1}));
+        dbtest.config.version = version;
         dbtest.place.map.events = {event};
         require(dbtest.db.state.size() > 5);
-        const int oob_row = int(dbtest.db.state[5].numbers.size()) + 2;
+        const size_t initial_rows = dbtest.db.state[5].numbers.size();
+        const int oob_row = int(initial_rows) + 2;
         dbtest.place.map.events.front().pages.front().commands = {
             {121,0,{count,99,0,0}},
             {250,0,{5,oob_row,0,0x1000,count}},
             {101,0,{},{R"(\v[0])"}}
         };
         dbtest.interact();
-        require(!dbtest.unsupported && dbtest.message == "0");
+        require(!dbtest.unsupported && dbtest.message == "0" &&
+                dbtest.db.state[5].numbers.size() == initial_rows);
         dbtest.dismiss();
         dbtest.place.map.events.front().pages.front().commands = {
-            {250,0,{5,oob_row,0,0,7}}
-        };
-        dbtest.interact();
-        require(dbtest.unsupported == 250);
-        dbtest.dismiss();
-        dbtest.config.version = 0; // old Game.dat without explicit version
-        dbtest.place.map.events.front().pages.front().commands = {
-            {250,0,{5,oob_row,0,0,7}},
+            {121,0,{count+1,oob_row,0,0}},
+            {121,0,{count+2,7,0,0}},
+            {250,0,{5,count+1,0,0,count+2}},
             {250,0,{5,oob_row,0,0x1000,count}},
             {101,0,{},{R"(\v[0])"}}
         };
@@ -3177,6 +3177,26 @@ role)"}}
         require(!dbtest.unsupported && dbtest.message == "7" &&
                 dbtest.db.state[5].numbers.size() == size_t(oob_row)+1);
         require(dbtest.db.state[5].numbers[oob_row-1][0] == dbtest.db.state[5].defaults[0]);
+        dbtest.dismiss();
+        dbtest.place.map.events.front().pages.front().commands = {
+            {250,0,{5,10000,0,0,7}}
+        };
+        dbtest.interact();
+        require(dbtest.unsupported == 250 &&
+                dbtest.db.state[5].numbers.size() == size_t(oob_row)+1);
+        dbtest.dismiss();
+        dbtest.place.map.events.front().pages.front().commands = {
+            {250,0,{5,oob_row,999,0,7}}
+        };
+        dbtest.interact();
+        require(dbtest.unsupported == 250 &&
+                dbtest.db.state[5].numbers.size() == size_t(oob_row)+1);
+        dbtest.dismiss();
+        dbtest.place.map.events.front().pages.front().commands = {
+            {250,0,{5,oob_row,0,0x200,7}}
+        };
+        dbtest.interact();
+        require(dbtest.unsupported == 250);
     }
 
     // String ops (122), string conditions (112), bitwise AND & string-to-int (121),

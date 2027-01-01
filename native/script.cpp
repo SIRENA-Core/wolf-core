@@ -3270,10 +3270,10 @@ bool World::database(const Command& cmd) {
             auto* dest = variable(value_address);
             return dest && assign(*dest, t->defaults[col], op);
         }
-        // Old projects use dynamically growing CDB scratch tables in menus.
-        // Allocate only valid legacy rows on an actual write, with project
-        // numeric defaults and empty string fields; fixed DBs stay read-only.
-        if (read || fixed || config.version >= 319 || row > 9999 ||
+        // CDB scratch tables can grow on a real write in modern and old
+        // projects. Ver3.19 changed growth on reads, not on writes.
+        // Keep valid row/schema bounds; fixed DBs remain read-only.
+        if (read || fixed || row > 9999 ||
             t->defaults.size() != t->fields.size()) return false;
         size_t numeric_count = 0, string_count = 0;
         for (auto field : t->fields) {
