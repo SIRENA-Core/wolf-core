@@ -2007,6 +2007,53 @@ role)"}}
         require(priority.message == "floor");
     }
 
+    // A fixed-position scene may place the player on blocked tiles, using
+    // facing to select invisible actions on adjacent blocked tiles. Floor
+    // interactions are still preferred for ordinary walkable cells.
+    {
+        World panel(data,transfer(data,{-1,1,1,1}));
+        panel.player = {4,4};
+        panel.facing = Facing::left;
+        panel.place.map.layers = 1;
+        panel.place.map.tiles.assign(size_t(panel.place.map.width)*panel.place.map.height, 0);
+        auto& flags = panel.set.flags.at(panel.set.tile_index(0));
+        flags = 15;
+        Page here, adjacent;
+        here.commands = {{101,0,{},{"underfoot"}}};
+        adjacent.commands = {{101,0,{},{"front"}}};
+        panel.place.map.events = {{1,"underfoot",4,4,{here}}, {2,"front",3,4,{adjacent}}};
+        require(!panel.can_stand(panel.player,false) && !panel.can_stand({3,4},false));
+        panel.interact();
+        require(panel.message == "front");
+        panel.interact();
+        panel.facing = Facing::right;
+        panel.interact();
+        require(panel.message == "underfoot");
+        panel.interact();
+        flags = 0;
+        panel.facing = Facing::left;
+        panel.interact();
+        require(panel.message == "underfoot");
+    }
+    // Recover from a wholly blocked source tile onto a real walkable
+    // tile, but not onto the transparent backdrop around a fixed scene.
+    {
+        World panel(data,transfer(data,{-1,1,1,1}));
+        panel.player = {4,4};
+        panel.place.map.events.clear();
+        panel.place.map.layers = 1;
+        panel.place.map.tiles.assign(size_t(panel.place.map.width)*panel.place.map.height, 100000);
+        panel.set.flags.at(0) = 0;
+        panel.set.flags.at(panel.set.slots) = 15;
+        panel.set.flags.at(panel.set.slots+1) = 0;
+        auto cell = [&](int x,int y) -> uint32_t& { return panel.place.map.tiles.at(size_t(x)*panel.place.map.height+y); };
+        cell(4,4) = 0;
+        cell(3,4) = 1;
+        require(!panel.can_move({4,4},Facing::right));
+        require(panel.can_move({4,4},Facing::left));
+        panel.step(Facing::right);
+        require(panel.player == Point{4,4} && panel.facing == Facing::right);
+    }
     // Legacy text decoder must take precedence over accidental UTF-8 validity
     // on non-ASCII bytes (e.g. GBK 0xC5 0xAE "女" also forms UTF-8 U+016E "Ů").
     {

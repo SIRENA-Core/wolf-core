@@ -431,6 +431,15 @@ bool World::can_move(Point from, Facing dir) const {
     const auto from_block = tile_blocked(m, set, from, motion.remainder);
     const auto to_block = tile_blocked(m, set, to, motion.remainder);
     if (to_block == 15) return false;
+    // Preserve recovery from a blocked source onto a real floor, but do
+    // not let a voluntary recovery step escape into an all-empty backdrop.
+    // Explicit script routes use route_passable and retain their semantics.
+    if (from_block == 15) {
+        bool empty = true;
+        for (uint32_t layer = 0; layer < m.layers; ++layer)
+            if (set.tile_index(m.tile(to.x,to.y,layer)) != 0) { empty = false; break; }
+        if (empty) return false;
+    }
     if (motion.remainder != Point{} && is_partial_quarter(m, set, from)) {
         const Point mid_half{from.x + to.x + motion.remainder.x, from.y + to.y + motion.remainder.y};
         if (!footprint_passable(m, set, mid_half)) return false;
@@ -1211,7 +1220,13 @@ void World::interact() {
     // overlapping action underfoot. A range-only or extended half-cell
     // match retains the legacy fallback order, so floor actions still work.
     if (auto direct = action_at(target,true,false,true)) {
-        if (const auto* dp = active_page(*direct); dp && solid_actor(*direct, *dp))
+        // Fixed-position scenes can intentionally put the player on a
+        // blocked tile. An exact foreground action on another blocked tile
+        // is selected by facing, even if it has no sprite. Ordinary walkable
+        // floor actions keep the existing precedence.
+        if (const auto* dp = active_page(*direct); dp &&
+            (solid_actor(*direct, *dp) ||
+             (!can_stand(player,false) && !can_stand(target,false))))
             return trigger(*direct);
     }
     if (auto here = action_at(player,false,false)) return trigger(*here);
