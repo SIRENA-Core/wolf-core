@@ -1502,6 +1502,60 @@ role)"}}
     require(w.unsupported == 201);
     run({{201,0,{17},{},Route{{},{ {9,{}} }}}});
     require(w.unsupported == 201);
+    run({{201,0,{17},{},Route{{0,0,0,0,0,2},{{16,{}}}}}});
+    require(w.unsupported == 201); // Random route still requires a real foreground target.
+    {
+        auto probe = [&](int target, uint8_t flags, std::vector<Step> steps, bool common) {
+            auto program = std::vector<Command>{
+                {201,0,{target},{},Route{{0,0,0,0,0,flags},std::move(steps)}},
+                {202,0}, {121,0,{2000042,1,0,0}}, {0,0}};
+            Event boot{1,"boot",0,0,{Page{}}};
+            boot.pages.front().trigger = 1;
+            boot.pages.front().commands = {{102,0,{1},{"go"}},{401,0,{2}},
+                {121,1,{2000043,1,0,0}},{499,0,{}}};
+            std::vector<Common> events;
+            if (common) {
+                Common ce{};
+                ce.id = 0;
+                ce.name = "off-map chase";
+                ce.trigger = 34;
+                ce.condition_address = 2000043;
+                ce.condition_value = 1;
+                ce.program = std::move(program);
+                events.push_back(std::move(ce));
+            }
+            auto absent = World::choose_title(World::title_event(boot,system,events),0);
+            absent.place.name = "test.mps";
+            absent.place.map.width = 4;
+            absent.place.map.height = 4;
+            absent.place.map.layers = 1;
+            absent.place.map.tiles.assign(16,0);
+            absent.set.flags.assign(64,0);
+            absent.player = {1,1};
+            absent.place.map.events.clear();
+            if (!common) {
+                Page pg;
+                pg.trigger = 2;
+                pg.commands = std::move(program);
+                absent.place.map.events = {{1,"map-local",2,2,{pg}}};
+            }
+            absent.advance_title(20);
+            return absent;
+        };
+        auto skip = probe(17,2,{{16,{}},{16,{}},{16,{}}},true);
+        require(skip.parallel_issues.empty() && !skip.unsupported &&
+                skip.global_number(42) == 1 && !skip.routed(17) &&
+                skip.player == Point{1,1});
+        for (auto wrong : {probe(17,0,{{16,{}}},true),
+                           probe(17,2,{{16,{}},{28,{1100000,1}}},true),
+                           probe(17,2,{{16,{1}}},true),
+                           probe(-8,2,{{16,{}}},true),
+                           probe(17,2,{{16,{}}},false)}) {
+            require(wrong.parallel_issues.size() == 1 &&
+                    wrong.parallel_issues.front().opcode == 201 &&
+                    wrong.global_number(42) == 0);
+        }
+    }
     run({{270,0,{0x54}}});
     require(w.party_hidden && w.player_opacity() == 0 && !w.unsupported);
     run({{201,0,{-2},{},Route{{},{ {45,{255}}, {50,{}} }}}});

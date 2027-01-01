@@ -1461,12 +1461,23 @@ bool World::start_route(const Command& cmd) {
             // to update. Only a finite, skippable route made entirely of
             // zero-arg actor-local moves, turns, and state flags is inert.
             // Keep diagnostics for unresolved self, side effects and waits.
-            return id >= 0 && flags == 2 && !steps.empty() &&
-                   std::all_of(steps.begin(), steps.end(), [](const Step& step) {
-                       return ((step.code >= 0 && step.code <= 11) ||
-                               (step.code >= 32 && step.code <= 43)) &&
-                              step.args.empty();
-                   });
+            if (id < 0 || flags != 2 || steps.empty()) return false;
+            const bool actor_local = std::all_of(steps.begin(), steps.end(), [](const Step& step) {
+                return ((step.code >= 0 && step.code <= 11) ||
+                        (step.code >= 32 && step.code <= 43)) && step.args.empty();
+            });
+            if (actor_local) return true;
+            // A live global parallel common can continue polling a map-local
+            // actor after a transfer. A finite skip-on-block route containing
+            // only absolute or random moves cannot move an absent actor.
+            // Do not start a route or consume RNG for a nonexistent target.
+            // Map pages, foreground random routes, and mixed side effects
+            // keep their existing missing-target error.
+            const bool global_parallel = executing_parallel && !frames.empty() &&
+                frames.front().call && !frames.front().parallel_map_origin;
+            return global_parallel && std::all_of(steps.begin(), steps.end(), [](const Step& step) {
+                return ((step.code >= 0 && step.code <= 7) || step.code == 16) && step.args.empty();
+            });
         }
         event = &*found;
         // Leading substitutions belong to the route target. Select its page
