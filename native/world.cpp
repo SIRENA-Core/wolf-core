@@ -1217,11 +1217,25 @@ void World::interact() {
     // An explicit action on the exact facing tile has priority over an
     // overlapping action underfoot. A range-only or extended half-cell
     // match retains the legacy fallback order, so floor actions still work.
+    const auto* here = action_at(player,false,false);
     if (auto direct = action_at(target,true,false,true)) {
         if (const auto* dp = active_page(*direct); dp && solid_actor(*direct, *dp))
             return trigger(*direct);
+        // A wall-mounted invisible action can be inside a large walkable
+        // inspection zone. Facing its exact anchor must select the wall
+        // action instead of only the zone's non-anchor range match.
+        if (here && !can_stand(target,false)) {
+            const auto* hp = active_page(*here);
+            const auto* dp = active_page(*direct);
+            const Point player_half{2*player.x+motion.remainder.x,
+                                    2*player.y+motion.remainder.y};
+            if (hp && dp && !dp->range_x && !dp->range_y &&
+                (hp->range_x || hp->range_y) &&
+                event_pose(*here,hp).half != player_half)
+                return trigger(*direct);
+        }
     }
-    if (auto here = action_at(player,false,false)) return trigger(*here);
+    if (here) return trigger(*here);
     auto e = action_at(target,true,false);
     if (!e && inside(place.map, target)) {
         const auto& m = place.map;
