@@ -1195,7 +1195,10 @@ void World::interact() {
             const auto* page = active_page(event);
             if (!page || page->trigger != 0) continue;
             const auto pos = event_pose(event,page).half;
-            if (exact && (pos.x != x || pos.y != y)) continue;
+            // Only adjacent solid actors qualify for the exact-facing priority pass.
+            // A lower-ID transparent event at the same coordinate must not hide
+            // a solid one; both still retain map order when eligible.
+            if (exact && (pos.x != x || pos.y != y || !solid_actor(event,*page))) continue;
             // The page's vertical footprint extends up from its feet.
             // Keep the symmetric interaction expansion separate.
             const int height = (page->route.settings[4] & 0x20) ? 1 : 0;
@@ -1218,10 +1221,7 @@ void World::interact() {
     // An explicit action on the exact facing tile has priority over an
     // overlapping action underfoot. A range-only or extended half-cell
     // match retains the legacy fallback order, so floor actions still work.
-    if (auto direct = action_at(target,true,false,true)) {
-        if (const auto* dp = active_page(*direct); dp && solid_actor(*direct, *dp))
-            return trigger(*direct);
-    }
+    if (auto direct = action_at(target,true,false,true)) return trigger(*direct);
     if (auto here = action_at(player,false,false)) return trigger(*here);
     auto e = action_at(target,true,false);
     if (!e && inside(place.map, target)) {

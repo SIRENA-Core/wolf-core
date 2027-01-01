@@ -2044,6 +2044,36 @@ role)"}}
         require(priority.message == "floor");
     }
 
+    // The exact-facing pass must find a solid event even when an earlier
+    // same-coordinate transparent action is only eligible underfoot.
+    {
+        World overlap(data,transfer(data,{-1,1,1,1}));
+        overlap.player = {4,4};
+        overlap.facing = Facing::left;
+        Page blank{};
+        blank.commands = {{101,0,{},{"transparent"}}};
+        Page key{};
+        key.chip = 1;
+        key.commands = {{101,0,{},{"key"}}};
+        overlap.place.map.events = {{1,"transparent",3,4,{blank}}, {3,"key",3,4,{key}}};
+        overlap.interact();
+        require(overlap.message == "key");
+        overlap.interact();
+        auto& first = overlap.place.map.events.front().pages.front();
+        first.graphic = "npc.png";
+        overlap.interact();
+        require(overlap.message == "transparent"); // lower ID among solid candidates
+        overlap.interact();
+        first.route.settings[4] = 8; // visible but through
+        overlap.interact();
+        require(overlap.message == "key");
+        overlap.interact();
+        overlap.facing = Facing::right;
+        overlap.player = {3,4};
+        overlap.interact();
+        require(overlap.message == "transparent"); // existing underfoot order
+    }
+
     // Legacy text decoder must take precedence over accidental UTF-8 validity
     // on non-ASCII bytes (e.g. GBK 0xC5 0xAE "女" also forms UTF-8 U+016E "Ů").
     {
