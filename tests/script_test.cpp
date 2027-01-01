@@ -2990,6 +2990,32 @@ role)"}}
         require(!revisit.unsupported && revisit.message == "back" &&
                 !revisit.erased(0) && revisit.active_page(revisit.place.map.events.front()));
     }
+    {
+        // Common-event self variables can be read and rewritten in another save slot.
+        auto saved = session();
+        script(saved,{{121,0,{15001210,42,0,0}},{122,0,{15001205,0},{"original"}},
+                      {220,0,{0,9}}});
+        require(!saved.unsupported && saved.games_saved == 1);
+        auto edited = session();
+        script(edited,{{221,0,{count,9,15001210,0}}, {221,0,{3000000,9,15001205,0}},
+                       {101,0,{}, {R"(\v[0] \s[0])"}}});
+        require(!edited.unsupported && edited.message == "42 original");
+        auto patched = session();
+        script(patched,{{121,0,{count,15001210,0,4}},{222,0,{0,9,count,1}},
+                        {122,0,{3000001,0},{"patched"}},{222,0,{3000001,9,15001205,0}}});
+        require(!patched.unsupported);
+        auto reread = session();
+        script(reread,{{221,0,{count,9,15001210,0}},{221,0,{3000000,9,15001205,0}},
+                       {101,0,{}, {R"(\v[0] \s[0])"}}});
+        require(!reread.unsupported && reread.message == "0 patched");
+        auto cold = session();
+        script(cold,{{220,0,{1,9}}});
+        require(!cold.unsupported && cold.games_loaded == 1);
+        cold.place.map.events = {event};
+        script(cold,{{121,0,{count,15001210,0,0}},{122,0,{3000000,1,15001205}},
+                     {101,0,{}, {R"(\v[0] \s[0])"}}});
+        require(!cold.unsupported && cold.message == "0 patched");
+    }
     auto loaded = session();
     script(loaded,{{122,0,{3000002,0},{"Save/SaveData05.sav"}},{220,0,{1,3000002}},{999,0}});
     require(!loaded.unsupported && loaded.games_loaded == 1 && !loaded.talking());

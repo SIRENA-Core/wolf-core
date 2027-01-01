@@ -2083,8 +2083,11 @@ bool World::save_variable(const Command& cmd) {
     if (key.empty() || !fetch_slot(key)) return false;
     const int address = a[3] ? value(a[2]) : a[2];
     bool is_db = address >= 1100000000 && address < 1200000000;
+    const bool is_common = address >= 15000000 && address < 16000000;
+    const int common_slot = address % 100;
     bool text = (address >= 3000000 && address < 3100000) ||
-                (address >= 9900000 && address < 9901000);
+                (address >= 9900000 && address < 9901000) ||
+                (is_common && common_slot >= 5 && common_slot <= 9);
     int db_default = 0;
     if (is_db) {
         const size_t table = size_t(address / 1000000 % 100);
@@ -2093,7 +2096,7 @@ bool World::save_variable(const Command& cmd) {
         text = db.state[table].fields[field] >= 2000;
         if (!text && db.state[table].defaults.size() == db.state[table].fields.size())
             db_default = db.state[table].defaults[field];
-    } else if (!text && !(address >= 2000000 && address < 3000000) &&
+    } else if (!text && !is_common && !(address >= 2000000 && address < 3000000) &&
                !(address >= 9000000 && address < 9001000)) {
         return false;
     }
@@ -2105,7 +2108,7 @@ bool World::save_variable(const Command& cmd) {
             if (!dest) return false;
             if (exists && found->second.texts.contains(address)) {
                 *dest = found->second.texts.at(address);
-            } else if (exists && (is_db || address >= 9900000)) {
+            } else if (exists && (is_db || is_common || address >= 9900000)) {
                 std::string val;
                 *dest = read_save_db_cell(found->second, address, nullptr, &val) ? std::move(val) : std::string{};
             } else {
@@ -2117,7 +2120,7 @@ bool World::save_variable(const Command& cmd) {
             if (address == 9000024) *dest = exists;
             else if (exists && found->second.numbers.contains(address)) {
                 *dest = found->second.numbers.at(address);
-            } else if (exists && is_db) {
+            } else if (exists && (is_db || is_common)) {
                 int val = db_default;
                 *dest = read_save_db_cell(found->second, address, &val, nullptr) ? val : db_default;
             } else {
