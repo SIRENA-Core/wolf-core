@@ -20,6 +20,9 @@
 
 > Android 玩家或宿主开发者请前往 **[Tyranor-Next-WOLF](https://github.com/SIRENA-Core/Tyranor-Next-WOLF)**（通过 Git 子模块锁定本仓库提交，单独构建本仓库无需检出 Android 工程）。
 
+
+角色振动零间隔、正次数按最短单帧周期显示，次数为零仍停止指定目标；原版零间隔画面语义需要进一步对照。
+
 ## 架构概览
 
 <picture>
