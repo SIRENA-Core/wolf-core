@@ -1560,6 +1560,29 @@ role)"}}
         require(!scene.unsupported && scene.effects.flashing == scene.current_event() &&
                 scene.effects.tint == std::array<int,3>{300,255,50});
         require(scene.effects.flash.progress(scene.effects.now + 15000) == 0.5f);
+        // Character automatic flash (selector 0x31) uses normal actor targets.
+        apply({290,0,{49,10,-2,0,30,0,0}});
+        require(!scene.unsupported && scene.effects.flashing == -2 &&
+                scene.effects.flash_repeating && scene.effects.flash_strength(-2) == 1);
+        auto repeating = scene.effects;
+        repeating.now = repeating.flash.start + 5000;
+        require(repeating.flash_strength(-2) == 0.5f && repeating.flash_strength(9) == 0);
+        repeating.now += 10000;
+        require(repeating.flash_strength(-2) == 0.5f && repeating.animated());
+        apply({290,0,{49,0,9,0,0,0,0}});
+        require(!scene.unsupported && scene.effects.flash_repeating);
+        apply({290,0,{49,10,11,0,30,0,0}});
+        require(!scene.unsupported && scene.effects.flashing == -2);
+        apply({290,0,{49,0,-2,0,30,0,0}});
+        require(!scene.unsupported && !scene.effects.flash_repeating &&
+                scene.effects.flash_strength(-2) == 0);
+        apply({290,0,{49,10,9,0,30,0,0}});
+        require(!scene.unsupported && scene.effects.flash_repeating &&
+                scene.effects.flash_strength(9) == 1);
+        apply({290,0,{49,10,9,0,0,0,0}});
+        require(!scene.unsupported && !scene.effects.flash_repeating &&
+                scene.effects.flash_strength(9) == 0);
+        apply({290,0,{1,30,-1,0,300,255,50}});
         apply({290,0,{1,30,-1,0,-1,0,0}});
         require(scene.unsupported == 290);
         // An absent map event must not replace an active effect.

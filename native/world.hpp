@@ -33,6 +33,8 @@ struct Effects {
     Point center{160, 120}, displacement{};
     static constexpr int64_t player = -2;
     int64_t flashing = 0, vibrating = 0;
+    bool flash_repeating = false;
+    float flash_strength(int64_t actor) const;
     std::array<int, 3> tint{};
     int interval = 1;
     uint64_t now = 0;
