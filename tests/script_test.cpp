@@ -1998,6 +1998,30 @@ role)"}}
         require(overlap.message == "extended");
     }
 
+    // The action runs with the target facing the player. Character
+    // queries and rendering must agree, without changing the idle pose.
+    {
+        World talk(data,transfer(data,{-1,1,1,1}));
+        talk.player = {4,4};
+        talk.facing = Facing::left;
+        Page page;
+        page.graphic = "npc.png";
+        page.direction = 2;
+        page.commands = {{124,0,{2000021,4096,-1,5}}, {101,0,{},{"talk"}}};
+        talk.place.map.events = {{11,"speaker",3,4,{page}}};
+        auto& npc = talk.place.map.events.front();
+        auto& idle = npc.pages.front();
+        talk.interact();
+        require(talk.message == "talk" && talk.global_number(21) == 6);
+        require(talk.event_pose(npc,idle).direction == 6);
+        talk.interact();
+        require(!talk.talking() && talk.event_pose(npc,idle).direction == 2);
+        idle.route.settings[4] |= 4;
+        talk.interact();
+        require(talk.message == "talk" && talk.global_number(21) == 2);
+        require(talk.event_pose(npc,idle).direction == 2);
+    }
+
     // An action on the exact facing tile must take precedence over the
     // action at the player's feet. Floor actions remain available when
     // facing away from the foreground event; range-only expansion must
