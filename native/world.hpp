@@ -6,6 +6,13 @@
 namespace wolf {
 enum class Facing : int { down = 2, left = 4, right = 6, up = 8 };
 
+// WOLF's character selectors -3 through -7 identify party slots 0 through 4.
+inline std::optional<size_t> follower_slot(int id) {
+    if (id >= -7 && id <= -3) return size_t(-3 - id);
+    return {};
+}
+inline int64_t follower_actor_id(size_t slot) { return -3 - int64_t(slot); }
+
 struct Point {
     int x, y;
     bool operator==(const Point&) const = default;
@@ -36,6 +43,7 @@ struct Effects {
     bool flash_repeating = false;
     float flash_strength(int64_t actor) const;
     std::array<int, 3> tint{};
+    std::array<uint8_t,3> flash_base_color(float strength) const;
     int interval = 1;
     uint64_t now = 0;
     float scale() const;
@@ -207,6 +215,7 @@ private:
         std::string origin_map{}; // event's self-variable scope across transfers
         std::optional<uint32_t> caller_event{};
         std::optional<InteractionFacing> interaction{};
+        bool parallel_map_origin = false; // promoted map page retains map lifetime
         bool call_boundary() const { return call || caller_event; }
     };
     struct KeyWait { int destination, mask, raw_key = 0; };

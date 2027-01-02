@@ -1538,6 +1538,60 @@ role)"}}
     require(w.unsupported == 201);
     run({{201,0,{17},{},Route{{},{ {9,{}} }}}});
     require(w.unsupported == 201);
+    run({{201,0,{17},{},Route{{0,0,0,0,0,2},{{16,{}}}}}});
+    require(w.unsupported == 201); // Random route still requires a real foreground target.
+    {
+        auto probe = [&](int target, uint8_t flags, std::vector<Step> steps, bool common) {
+            auto program = std::vector<Command>{
+                {201,0,{target},{},Route{{0,0,0,0,0,flags},std::move(steps)}},
+                {202,0}, {121,0,{2000042,1,0,0}}, {0,0}};
+            Event boot{1,"boot",0,0,{Page{}}};
+            boot.pages.front().trigger = 1;
+            boot.pages.front().commands = {{102,0,{1},{"go"}},{401,0,{2}},
+                {121,1,{2000043,1,0,0}},{499,0,{}}};
+            std::vector<Common> events;
+            if (common) {
+                Common ce{};
+                ce.id = 0;
+                ce.name = "off-map chase";
+                ce.trigger = 34;
+                ce.condition_address = 2000043;
+                ce.condition_value = 1;
+                ce.program = std::move(program);
+                events.push_back(std::move(ce));
+            }
+            auto absent = World::choose_title(World::title_event(boot,system,events),0);
+            absent.place.name = "test.mps";
+            absent.place.map.width = 4;
+            absent.place.map.height = 4;
+            absent.place.map.layers = 1;
+            absent.place.map.tiles.assign(16,0);
+            absent.set.flags.assign(64,0);
+            absent.player = {1,1};
+            absent.place.map.events.clear();
+            if (!common) {
+                Page pg;
+                pg.trigger = 2;
+                pg.commands = std::move(program);
+                absent.place.map.events = {{1,"map-local",2,2,{pg}}};
+            }
+            absent.advance_title(20);
+            return absent;
+        };
+        auto skip = probe(17,2,{{16,{}},{16,{}},{16,{}}},true);
+        require(skip.parallel_issues.empty() && !skip.unsupported &&
+                skip.global_number(42) == 1 && !skip.routed(17) &&
+                skip.player == Point{1,1});
+        for (auto wrong : {probe(17,0,{{16,{}}},true),
+                           probe(17,2,{{16,{}},{28,{1100000,1}}},true),
+                           probe(17,2,{{16,{1}}},true),
+                           probe(-8,2,{{16,{}}},true),
+                           probe(17,2,{{16,{}}},false)}) {
+            require(wrong.parallel_issues.size() == 1 &&
+                    wrong.parallel_issues.front().opcode == 201 &&
+                    wrong.global_number(42) == 0);
+        }
+    }
     run({{270,0,{0x54}}});
     require(w.party_hidden && w.player_opacity() == 0 && !w.unsupported);
     run({{201,0,{-2},{},Route{{},{ {45,{255}}, {50,{}} }}}});
@@ -1618,9 +1672,17 @@ role)"}}
         apply({290,0,{49,10,9,0,0,0,0}});
         require(!scene.unsupported && !scene.effects.flash_repeating &&
                 scene.effects.flash_strength(9) == 0);
-        apply({290,0,{1,30,-1,0,300,255,50}});
-        apply({290,0,{1,30,-1,0,-1,0,0}});
+        apply({290,0,{1,5,9,0,100,-100,-100}});
+        require(!scene.unsupported && scene.effects.flashing == 9 &&
+                scene.effects.tint == std::array<int,3>{100,-100,-100});
+        require(scene.effects.flash.progress(scene.effects.now + 5000) == 1.f);
+        require(scene.effects.flash_base_color(1.f) == std::array<uint8_t,3>{255,0,0});
+        require(scene.effects.flash_base_color(0.5f) == std::array<uint8_t,3>{255,128,128});
+        require(scene.effects.flash_base_color(0.f) == std::array<uint8_t,3>{255,255,255});
+        apply({290,0,{1,30,-1,0,-101,0,0}});
         require(scene.unsupported == 290);
+        apply({290,0,{1,30,-1,0,300,255,50}});
+        require(!scene.unsupported);
         // An absent map event must not replace an active effect.
         apply({290,0,{17,2,11,0,0,3,3}});
         require(!scene.unsupported && scene.effects.vibrating == -2 && scene.effects.offset(11) == Point{});
@@ -1668,7 +1730,19 @@ role)"}}
         require(scene.unsupported == 290);
         apply({290,0,{1,12,11,0,301,10,20}});
         require(scene.unsupported == 290);
+        scene.followers = {"partner.png", ""};
         apply({290,0,{17,2,-3,0,0,3,3}});
+        require(!scene.unsupported && scene.effects.offset(-3) == Point{0,3} &&
+                scene.effects.offset(-2) == Point{});
+        apply({290,0,{17,2,-4,0,3,0,3}});
+        require(!scene.unsupported && scene.effects.vibrating == -3);
+        apply({290,0,{17,2,-7,0,3,0,3}});
+        require(!scene.unsupported && scene.effects.vibrating == -3);
+        apply({290,0,{1,12,-3,0,30,40,50}});
+        require(!scene.unsupported && scene.effects.flashing == -3);
+        apply({290,0,{17,0,-3,0,1,0,0}});
+        require(!scene.unsupported && !scene.effects.vibration.length);
+        apply({290,0,{17,2,-8,0,0,3,3}});
         require(scene.unsupported == 290);
         Event follow{12,"automatic",0,0,{Page{}}};
         auto& automatic = follow.pages.front();
@@ -2194,6 +2268,35 @@ role)"}}
         require(panel.can_move({4,4},Facing::left));
         panel.step(Facing::right);
         require(panel.player == Point{4,4} && panel.facing == Facing::right);
+    }
+    // The exact-facing pass must find a solid event even when an earlier
+    // same-coordinate transparent action is only eligible underfoot.
+    {
+        World overlap(data,transfer(data,{-1,1,1,1}));
+        overlap.player = {4,4};
+        overlap.facing = Facing::left;
+        Page blank{};
+        blank.commands = {{101,0,{},{"transparent"}}};
+        Page key{};
+        key.chip = 1;
+        key.commands = {{101,0,{},{"key"}}};
+        overlap.place.map.events = {{1,"transparent",3,4,{blank}}, {3,"key",3,4,{key}}};
+        overlap.interact();
+        require(overlap.message == "key");
+        overlap.interact();
+        auto& first = overlap.place.map.events.front().pages.front();
+        first.graphic = "npc.png";
+        overlap.interact();
+        require(overlap.message == "transparent"); // lower ID among solid candidates
+        overlap.interact();
+        first.route.settings[4] = 8; // visible but through
+        overlap.interact();
+        require(overlap.message == "key");
+        overlap.interact();
+        overlap.facing = Facing::right;
+        overlap.player = {3,4};
+        overlap.interact();
+        require(overlap.message == "transparent"); // existing underfoot order
     }
     // A wide pool-inspection zone may overlap an exact invisible action
     // on a wall tile (e.g. valve). Preserve an exact floor action and
@@ -2988,6 +3091,55 @@ role)"}}
                 group.global_number(1) == 6 && group.global_number(2) == -1);
     }
     {
+        struct FollowerScene : MapScene {
+            using MapScene::MapScene;
+            using MapScene::draw_map;
+            struct Row { int x, y; float flash; };
+            std::vector<Row> rows;
+            Point dimensions(const std::string&) override { return {48,96}; }
+            void blit(const std::string& file, int, int, int x, int y, int, int,
+                      uint8_t, float flash) override {
+                if (file == "partner.png") rows.push_back({x,y,flash});
+            }
+        } render(data,transfer(data,{-1,1,1,1}));
+        auto& game = render.world;
+        std::fill(game.place.map.tiles.begin(),game.place.map.tiles.end(),100000);
+        game.hero.clear();
+        game.followers = {"partner.png"};
+        game.place.map.events = {event};
+        auto& action = game.place.map.events.front();
+        require(game.step(Facing::right));
+        game.update(200);
+        require(!game.follower_trail().empty());
+        render.draw_map(320,240,200);
+        require(render.rows.size() == 1);
+        const auto before = render.rows[0];
+        render.rows.clear();
+        action.x = 3;
+        action.y = 1;
+        action.pages.front().commands = {{290,0,{17,2,-3,0,2,3,3}},
+                                         {290,0,{1,12,-3,0,100,100,100}}};
+        game.interact();
+        render.draw_map(320,240,200);
+        require(!game.unsupported && render.rows.size() == 1 &&
+                render.rows[0].x == before.x + 2 && render.rows[0].y == before.y + 3 &&
+                render.rows[0].flash > 0);
+        // Forced-route rendering must use the same follower selector.
+        render.rows.clear();
+        action.pages.front().commands = {{201,0,{-3},{},Route{{},{{47,{40}}}}}};
+        game.interact();
+        require(!game.unsupported && game.routed_follower(0));
+        game.effects.vibration = {};
+        render.draw_map(320,240,200);
+        require(render.rows.size() == 1);
+        const auto routed = render.rows[0];
+        render.rows.clear();
+        game.effects.vibration = {game.effects.now,6000};
+        render.draw_map(320,240,200);
+        require(render.rows.size() == 1 && render.rows[0].x == routed.x + 2 &&
+                render.rows[0].y == routed.y + 3 && render.rows[0].flash > 0);
+    }
+    {
         World party(data,transfer(data,{-1,1,1,1}));
         party.place.map.events = {event};
         party.config.step_width = 2;
@@ -3554,6 +3706,38 @@ role)"}}
             jump.advance_title(1);
             require(!jump.unsupported && jump.parallel_issues.empty());
             require(jump.player == Point{3,2} && jump.global_number(42) == 0);
+        }
+        // A parallel map page can be promoted to foreground for dialogue. On
+        // transfer away, its map-owned continuation must still be discarded.
+        {
+            auto promoted = World::choose_title(res_title,0);
+            promoted.dismiss();
+            promoted.db.common.clear();
+            promoted.place = transfer(data,{-1,1,1,1});
+            Event sender{779,"promoted",2,2,{Page{}}};
+            sender.pages.front().trigger = 2;
+            sender.pages.front().commands = {{101,0,{},{"parallel dialogue"}},
+                {130,0,{-1,3,2,2,0}}, {121,0,{2000042,1,0,0}}};
+            promoted.place.map.events = {sender};
+            promoted.advance_title(1);
+            require(promoted.message == "parallel dialogue");
+            promoted.interact();
+            require(!promoted.unsupported && promoted.parallel_issues.empty());
+            require(promoted.place.map_id == 2 && promoted.player == Point{3,2});
+            require(promoted.global_number(42) == 0);
+
+            auto same_map = World::choose_title(res_title,0);
+            same_map.dismiss();
+            same_map.db.common.clear();
+            same_map.place = transfer(data,{-1,1,1,1});
+            sender.pages.front().commands[1].args = {-1,3,2,-1,0};
+            same_map.place.map.events = {sender};
+            same_map.advance_title(1);
+            require(same_map.message == "parallel dialogue");
+            same_map.interact();
+            require(!same_map.unsupported && same_map.parallel_issues.empty());
+            require(same_map.place.map_id == 1 && same_map.player == Point{3,2});
+            require(same_map.global_number(42) == 1);
         }
         // Repositioning within the same map must keep a parallel page's
         // continuation so its post-transfer self-switch is not lost.

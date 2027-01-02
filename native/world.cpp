@@ -241,12 +241,12 @@ int World::character_value(int id, int property) const {
     const Page* page = nullptr;
     int altitude = jump_height();
     pixels.y -= altitude;
-    if (id <= -3 && id >= -7) {
+    if (auto slot = follower_slot(id)) {
         route = nullptr;
         altitude = 0;
         // Party slots use the same IDs as move routes. A gathered member
         // shares the leader's position until its first trail cell exists.
-        const auto index = size_t(-3-id);
+        const auto index = *slot;
         if (index >= followers.size() || followers[index].empty()) return -1;
         if (auto pose = routed_follower(index)) {
             route = &follower_motion.at(index).route;
@@ -1070,9 +1070,17 @@ void World::run_commands(unsigned& budget, Parallel* task) {
                 pending_transfer = pending;
                 return;
             }
-            if (pending && !transfer_player(*pending)) {
-                unsupported = opcode;
-                return;
+            if (pending) {
+                const auto previous_map = place.map_id;
+                const bool map_parallel = !frames.empty() && frames.front().parallel_map_origin;
+                if (!transfer_player(*pending)) {
+                    unsupported = opcode;
+                    return;
+                }
+                // A map parallel page promoted for a message/choice remains
+                // owned by its original map. Leaving it terminates its stack;
+                // ordinary foreground events and same-map transfers continue.
+                if (map_parallel && previous_map != place.map_id) frames.clear();
             }
             continue;
         }
@@ -1227,7 +1235,7 @@ void World::interact() {
     }
     if (talking()) return resume();
     if (continuous()) feed_key(10);
-    auto action_at = [&](Point cell, bool front, bool allow_empty = true, bool exact = false) -> const Event* {
+    auto action_at = [&](Point cell, bool front, bool allow_empty = true, bool exact = false, bool wall_priority = false) -> const Event* {
         const int x = 2*cell.x + motion.remainder.x, y = 2*cell.y + motion.remainder.y;
         const Event* empty = nullptr;
         const Event* extended = nullptr;
@@ -1235,7 +1243,12 @@ void World::interact() {
             const auto* page = active_page(event);
             if (!page || page->trigger != 0) continue;
             const auto pos = event_pose(event,page).half;
-            if (exact && (pos.x != x || pos.y != y)) continue;
+            // Preserve candidate map order while filtering adjacent solid
+            // actors. An exact zero-range wall action also qualifies over
+            // underfoot non-anchor expansion, unlike a transparent floor event.
+            const bool wall_action = wall_priority && !page->range_x && !page->range_y;
+            if (exact && (pos.x != x || pos.y != y ||
+                          (!solid_actor(event,*page) && !wall_action))) continue;
             // The page's vertical footprint extends up from its feet.
             // Keep the symmetric interaction expansion separate.
             const int height = (page->route.settings[4] & 0x20) ? 1 : 0;
@@ -1259,29 +1272,14 @@ void World::interact() {
     // overlapping action underfoot. A range-only or extended half-cell
     // match retains the legacy fallback order, so floor actions still work.
     const auto* here = action_at(player,false,false);
-    if (auto direct = action_at(target,true,false,true)) {
-        // Fixed-position scenes can intentionally put the player on a
-        // blocked tile. An exact foreground action on another blocked tile
-        // is selected by facing, even if it has no sprite. Ordinary walkable
-        // floor actions keep the existing precedence.
-        if (const auto* dp = active_page(*direct); dp &&
-            (solid_actor(*direct, *dp) ||
-             (!can_stand(player,false) && !can_stand(target,false))))
-            return trigger(*direct);
-        // A wall-mounted invisible action can be inside a large walkable
-        // inspection zone. Facing its exact anchor must select the wall
-        // action instead of only the zone's non-anchor range match.
-        if (here && !can_stand(target,false)) {
-            const auto* hp = active_page(*here);
-            const auto* dp = active_page(*direct);
-            const Point player_half{2*player.x+motion.remainder.x,
-                                    2*player.y+motion.remainder.y};
-            if (hp && dp && !dp->range_x && !dp->range_y &&
-                (hp->range_x || hp->range_y) &&
-                event_pose(*here,hp).half != player_half)
-                return trigger(*direct);
-        }
-    }
+    const auto* hp = here ? active_page(*here) : nullptr;
+    const Point player_half{2*player.x+motion.remainder.x,2*player.y+motion.remainder.y};
+    const bool fixed_scene = !can_stand(player,false) && inside(place.map,target) && !can_stand(target,false);
+    const bool wall_priority = fixed_scene ||
+                               (hp && (hp->range_x || hp->range_y) &&
+                                event_pose(*here,hp).half != player_half &&
+                                inside(place.map,target) && !can_stand(target,false));
+    if (auto direct = action_at(target,true,false,true,wall_priority)) return trigger(*direct);
     if (here) return trigger(*here);
     auto e = action_at(target,true,false);
     if (!e && inside(place.map, target)) {

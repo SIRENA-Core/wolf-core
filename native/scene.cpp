@@ -129,9 +129,13 @@ void Scene::blit(const std::string& file, int u, int v, int x, int y, int w, int
     SDL_FRect dst{float(x), float(y), float(w), float(h)};
     auto paint = [&] { check(SDL_RenderTexture(renderer, sheet, &src, &dst)); };
     check(SDL_SetTextureAlphaMod(sheet, opacity));
+    const auto& fx = world.effects;
+    if (strength > 0) {
+        const auto base = fx.flash_base_color(strength);
+        check(SDL_SetTextureColorMod(sheet, base[0], base[1], base[2]));
+    }
     paint();
     if (strength > 0) {
-        const auto& fx = world.effects;
         SDL_BlendMode mode;
         check(SDL_GetTextureBlendMode(sheet, &mode));
         check(SDL_SetTextureBlendMode(sheet, SDL_BLENDMODE_ADD));

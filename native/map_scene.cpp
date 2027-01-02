@@ -152,7 +152,7 @@ void MapScene::draw_map(int view_w, int view_h, uint64_t now) {
         if (world.party_hidden || world.followers[i-1].empty()) continue;
         if (auto pose = world.routed_follower(i-1)) {
             actor(pose->graphic,pose->direction,pose->pattern,pose->pixels.x-camera.x,
-                  pose->pixels.y-camera.y,uint8_t(pose->opacity),{},pose->airborne);
+                  pose->pixels.y-camera.y,uint8_t(pose->opacity),follower_actor_id(i-1),pose->airborne);
             continue;
         }
         if (i > trail.size()) continue;
@@ -165,7 +165,7 @@ void MapScene::draw_map(int view_w, int view_h, uint64_t now) {
         int remain = moving ? size - int(std::min(now-started, movement_ms) * size / movement_ms) : 0;
         actor(world.followers[i-1], direction, pattern,
               (end.x*size + (start.x-end.x)*remain)/2 - camera.x,
-              (end.y*size + (start.y-end.y)*remain)/2 - camera.y, 255);
+              (end.y*size + (start.y-end.y)*remain)/2 - camera.y, 255, follower_actor_id(i-1));
     }
     bool player_drawn = world.above_tiles;
     auto draw_player = [&] {
