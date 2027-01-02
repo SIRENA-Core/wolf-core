@@ -153,6 +153,14 @@ struct World {
     bool talking() const { return !frames.empty(); }
     bool shopping() const { return shop_result >= 0; }
     int global_number(int index) const;
+    NativeSaveSnapshot export_native_save_snapshot() const;
+    bool import_native_save_snapshot(const NativeSaveSnapshot& snapshot);
+    std::vector<uint8_t> export_native_save(
+        std::string_view identity = "wolf-core",
+        uint16_t version = 159,
+        std::optional<std::array<uint8_t, 20>> header = std::nullopt) const;
+    bool import_native_save(std::span<const uint8_t> input,
+                            NativeSaveEnvelope* envelope_out = nullptr);
     int money() const {
         if (db.state.size() <= 6 || db.state[6].numbers.empty() || db.state[6].numbers[0].empty()) return 0;
         return db.state[6].numbers[0][0];

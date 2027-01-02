@@ -41,10 +41,12 @@ Text pictures expose ordered `CaptionRow::runs`. For dialogue and choices, call 
 
 Runtime system variables update from the logical clock: `Sys28` is elapsed frames modulo 10,000,000, `Sys29` is playtime seconds, `Sys30` is the millisecond remainder, and `Sys77`–`Sys82` return local year, month, day, hour, minute and second. Values start when the title branch begins, continue from the saved `Sys29`/`Sys30` after loading a save, and saved slots capture the current values. Assigning `Sys29` rebases the ongoing playtime counter.
 
-## Native Save Envelope API
+## Native Save Envelope & Snapshot API
 
 - `wolf::decode_native_save(std::span<const std::uint8_t>)` decodes official WOLF Format 3 (UTF-8, versions 158/159) `.sav` envelopes (20-byte header swap, MT19937 128-byte XOR keystream, LZ4 payload, identity, and snapshot bytes).
 - `wolf::encode_native_save(const NativeSaveEnvelope&)` re-encodes a Format 3 envelope with LZ4 compression, MT19937 XOR keystream, and header swap.
+- `wolf::decode_native_save_snapshot(std::span<const std::uint8_t>)` and `wolf::encode_native_save_snapshot(const NativeSaveSnapshot&)` parse and serialize structured `WNS1` snapshot payloads (map ID, hero half-tile coordinates/facing, playtime `Sys29`/`Sys30`, hero/followers/party visibility, screen tone, motion flags/opacity/speed, global normal/string variables, and system variables/strings) with FNV-1a checksum and strict bounds validation; unrecognized or truncated snapshots fail safely with `std::runtime_error`.
+- `World::export_native_save_snapshot()`, `World::import_native_save_snapshot(...)`, `World::export_native_save(...)`, and `World::import_native_save(...)` provide transactional bidirectional state serialization wrapped in Format 3 `.sav` envelopes.
 
 ## Tyranor Next (TYN) Android Module Protocol (Protocol 1)
 
