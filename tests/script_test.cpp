@@ -3475,17 +3475,18 @@ role)"}}
         require(dbtest.db.state[5].numbers[oob_row-1][0] == dbtest.db.state[5].defaults[0]);
         dbtest.dismiss();
         dbtest.place.map.events.front().pages.front().commands = {
-            {250,0,{5,10000,0,0,7}}
+            {250,0,{5,100000,0,0,7}}
         };
         dbtest.interact();
         require(dbtest.unsupported == 250 &&
                 dbtest.db.state[5].numbers.size() == size_t(oob_row)+1);
         dbtest.dismiss();
+        // Out-of-range CDB field writes are safe no-ops in official WOLF without growing the table.
         dbtest.place.map.events.front().pages.front().commands = {
             {250,0,{5,oob_row,999,0,7}}
         };
         dbtest.interact();
-        require(dbtest.unsupported == 250 &&
+        require(!dbtest.unsupported &&
                 dbtest.db.state[5].numbers.size() == size_t(oob_row)+1);
         dbtest.dismiss();
         dbtest.place.map.events.front().pages.front().commands = {
@@ -4920,9 +4921,10 @@ role)"}}
             require(tw.place.map.events.back().x == 4 && tw.place.map.events.back().y == 5);
         }
 
+        // Official WOLF converts non-numeric string variables via atoi (returning 0).
         vrun({{122, 0, {3000003, 0}, {"abc"}},
               {121, 0, {2000023, 3000003, 0, 0}}});
-        require(v.unsupported == 121);
+        require(!v.unsupported && v.global_number(23) == 0);
     }
 
     // Continuous manual walking carries over step-boundary overshoot so tile transitions stay smooth.
@@ -5242,6 +5244,104 @@ role)"}}
 
         auto bad_world = World::choose_title(dt, 1);
         require(bad_world.unsupported == 260);
+    }
+
+    // Command 250 (CDB out-of-range field read/write, unallocated row reset,
+    // >10000 row growth, indirect unwritable dest) & Command 150 (18-arg text
+    // picture with Multiply blend, simple window pattern=unchanged, Move clamp)
+    // & adjacent op=124/121/300/123 semantics.
+    {
+        auto tw = w;
+        tw.dismiss();
+        Table scratch;
+        scratch.name = "scratch_cdb";
+        scratch.fields = {1000, 1001, 2000};
+        scratch.defaults = {5, 7, 0};
+        scratch.numbers = {{10, 20}};
+        scratch.strings = {{"hi"}};
+        tw.db.state.push_back(scratch);
+        const int cdb_idx = int(tw.db.state.size() - 1);
+        tw.player = {0, 1};
+        tw.facing = Facing::up;
+        tw.place.map.events = {Event{1, "tester", 0, 0, {Page{}}}};
+        tw.place.map.events.front().pages.front().trigger = 0;
+
+        // CDB out-of-range field read returns 0 (numeric) / "" (string); OOB write is a no-op.
+        tw.place.map.events.front().pages.front().commands = {
+            {121, 0, {count, 99, 0, 0}},
+            {122, 0, {3000005, 0}, {"nonempty"}},
+            {250, 0, {cdb_idx, 0, 100, 0x1000, count}},
+            {250, 0, {cdb_idx, 0, 100, 0x1000, 3000005}},
+            {250, 0, {cdb_idx, 0, 100, 0x0000, 123}},
+            // Unallocated row reset (col == -2) is a no-op.
+            {250, 0, {cdb_idx, 50, -2, 0x0000, 0}},
+            // CDB write past 10,000 rows (up to 99,999) grows the table.
+            {250, 0, {cdb_idx, 10050, 1, 0x0000, 77}},
+            {250, 0, {cdb_idx, 10050, 1, 0x1000, count + 1}},
+            // Indirect read into read-only character property address (9180016) is a no-op.
+            {121, 0, {count + 2, 9180016, 0, 4}},
+            {250, 0, {cdb_idx, 0, 0, 0x1001, count + 2}},
+            {101, 0, {}, {R"([\v[0]][\s[5]][\v[1]])"}}
+        };
+        tw.interact();
+        require(!tw.unsupported && tw.message == "[0][][77]");
+        require(tw.db.state[cdb_idx].numbers.size() == 10051);
+
+        // 18-arg op=150 text picture with Multiply blend (0x1320), simple window
+        // with pattern=-1000000, and Move Picture with pattern=0 clamp.
+        Event pic_ev{91, "pic_ext", 0, 0, {Page{}}};
+        pic_ev.pages.front().trigger = 1;
+        pic_ev.pages.front().commands = {
+            {121, 0, {2000020, 70, 0, 0}},
+            {121, 0, {2000021, 80, 0, 0}},
+            {121, 0, {2000022, 90, 0, 0}},
+            {150, 0, {0x1320, 50, 0, 1, 1, 1, 200, 320, 260, 100, 0, 0, 0x2000000, 0, 0, 2000020, 2000021, 2000022}, {"shadow"}},
+            {150, 0, {0x330, 51, 0, 40, 20, -1000000, 255, 10, 10, 100, -1000000, 0, 0x2000000, 0, 0, 50, 50, 60}, {"<SQUARE>"}},
+            {150, 0, {0x410f01, 50, 0, 0, 0, 0, -1000000, 0, 0, -1000000, -1000000, 0, 0x2000000, 0, 0, 80, 80, 100}},
+            {102, 0, {1}, {"go"}},
+            {401, 0, {2}},
+            {499, 0}
+        };
+        const auto pt = World::title_event(pic_ev, system);
+        require(pt.continuation != nullptr && pt.parallel_issues.empty());
+        require(pt.initial_pictures.size() == 2);
+        require(pt.initial_pictures[0].blend == 3 && pt.initial_pictures[0].pattern == 1);
+        require(pt.initial_pictures[1].simple_window && pt.initial_pictures[1].pattern == 1);
+
+        // op=124 layer 1..3 tile tag queries (0x82000, 0x92000, 0xa2000),
+        // op=121 32-bit wrapping multiplication, non-numeric string variable atoi -> 0,
+        // op=300 extra string args beyond target->strings, op=123 specific key 0x1107.
+        tw.dismiss();
+        const size_t t1 = tw.set.slots + 1;
+        const size_t t2 = tw.set.slots + 2;
+        if (tw.set.tags.size() <= t2) tw.set.tags.resize(t2 + 1, 0);
+        tw.set.tags[t1] = 17;
+        tw.set.tags[t2] = 42;
+        tw.place.map.tiles[(size_t(0) * tw.place.map.width + 1) * tw.place.map.height + 1] = 1;
+        tw.place.map.tiles[(size_t(1) * tw.place.map.width + 1) * tw.place.map.height + 1] = 2;
+        tw.place.map.tiles[(size_t(2) * tw.place.map.width + 1) * tw.place.map.height + 1] = 100000;
+        tw.db.common = {{0, "one_str", 1, 1, -1, {
+            {122, 0, {3000006, 0}, {R"(\cself[5])"}}
+        }}};
+        tw.place.map.events.front().pages.front().commands = {
+            {124, 0, {count, 0x82000, 1, 1}},
+            {124, 0, {count + 1, 0x92000, 1, 1}},
+            {124, 0, {count + 2, 0xa2000, 1, 1}},
+            // 32-bit wrapping multiplication: 100000 * 100000 wraps cleanly
+            {121, 0, {count + 3, 100000, 0, 0}},
+            {121, 0, {count + 3, 100000, 0, 0x300}},
+            // Non-numeric string variable read as number -> 0
+            {122, 0, {3000007, 0}, {"abc"}},
+            {121, 0, {count + 4, 3000007, 0, 0}},
+            // Extra string argument on named op=300 call (target has strings=1, call passes 2)
+            {300, 0, {0, 0x3021, 0, 0, 0}, {"one_str", "first", "extra"}},
+            // op=123 specific key with legacy low basic-key bits (0x1107)
+            {123, 0, {count + 5, 0x1107, 130}},
+            {101, 0, {}, {R"(\v[0] \v[1] \v[2] \v[4] \s[6] \v[5])"}}
+        };
+        tw.interact();
+        require(!tw.unsupported && tw.message == "17 42 0 0 first 0");
+        require(tw.global_number(3) == int(uint32_t(100000) * uint32_t(100000)));
     }
 
 }

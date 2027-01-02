@@ -383,6 +383,9 @@ int World::value(int raw) {
         if (s->empty()) return 0;
         int parsed = 0;
         if (parse_native_integer(*s, parsed)) return parsed;
+        // Official WOLF converts string variables via atoi (returning 0 for
+        // non-numeric text); keep typed DB string cells (>= 1e9) strict.
+        if (raw < 1000000000) return 0;
     }
     throw std::invalid_argument("Unsupported variable address");
 }
@@ -906,7 +909,7 @@ bool World::variable_plus(const Command& cmd) {
         result = character_value(value(a[2]), a[3]);
     } else if (info_type == 2) {
         if (a.size() != 4 || place.map.width == 0 ||
-            (position_query > 3 && (position_query < 5 || position_query > 7))) return false;
+            (position_query > 3 && (position_query < 5 || position_query > 10))) return false;
         const auto to_cell = [precise](int v) {
             return precise ? (v >= 0 ? v / 2 : (v - 1) / 2) : v;
         };
@@ -927,6 +930,16 @@ bool World::variable_plus(const Command& cmd) {
         } else if (position_query == 1) {
             const auto* event = event_at(cell);
             result = event ? int(event->id) : -1;
+        } else if (position_query >= 8) {
+            // Layer 1..3 tile tag number (blank tile 0 or autotile 0 reports 0).
+            const uint32_t layer = position_query - 8;
+            result = 0;
+            if (layer < place.map.layers && cell.x >= 0 && cell.y >= 0 &&
+                uint32_t(cell.x) < place.map.width && uint32_t(cell.y) < place.map.height) {
+                const auto tile = place.map.tile(cell.x, cell.y, layer);
+                const auto index = set.tile_index(tile);
+                if (tile != 0 && index != 0 && index < set.tags.size()) result = set.tags[index];
+            }
         } else if (position_query >= 5) {
             // Layer 1..3 tileset index (matching op=242 variable tile operands);
             // blank base tile 0 reports 0 just like blank autotile 0 (100000).
@@ -1000,7 +1013,7 @@ bool World::read_key(const Command& cmd) {
     // Specific physical keyboard key (WOLF code 100..299).
     // See https://silversecond.com/WolfRPGEditor/Help/04ev_keyinput.html
     if (device == 0x100 && (a[1] & 0x1000)) {
-        if (a.size() != 3 || (a[1] & ~0x1181)) return false;
+        if (a.size() != 3 || (a[1] & ~0x11ff)) return false;
         const int code = value(a[2]);
         if (code < 100 || code > 299) return false;
         const bool down = !keyboard_disabled[code - 100] && (input_key == code || keyboard_held[code - 100] ||
@@ -2600,16 +2613,34 @@ bool World::calculate(const Command& cmd) {
         const int rhs_op = operation >> 12;
         const int assign_op = (operation >> 8) & 15;
         if ((operation & ~0x7f00) || rhs_op > 6 || assign_op > 8) return false;
+        auto wrap_op = [](int lhs, int rhs_v, int op_code) -> int {
+            switch (op_code) {
+            case 0: return rhs_v;
+            case 1: return int(uint32_t(lhs) + uint32_t(rhs_v));
+            case 2: return int(uint32_t(lhs) - uint32_t(rhs_v));
+            case 3: return int(uint32_t(lhs) * uint32_t(rhs_v));
+            case 4:
+                if (rhs_v == 0) return lhs;
+                if (lhs == std::numeric_limits<int>::min() && rhs_v == -1) return lhs;
+                return lhs / rhs_v;
+            case 5:
+                if (rhs_v == 0) return lhs;
+                if (lhs == std::numeric_limits<int>::min() && rhs_v == -1) return 0;
+                return lhs % rhs_v;
+            case 6: return std::max(lhs, rhs_v);
+            case 7: return std::min(lhs, rhs_v);
+            case 8: return rhs_v == std::numeric_limits<int>::min() ? rhs_v : (rhs_v < 0 ? -rhs_v : rhs_v);
+            case 9: return int(uint32_t(lhs) & uint32_t(rhs_v));
+            default: return lhs;
+            }
+        };
         if (rhs_op == 6) {
             operand = random_inclusive(operand, rhs);
         } else {
             const int bin = rhs_op == 5 ? 9 : 1 + rhs_op;
-            if (!assign(operand, rhs, bin)) return false;
+            operand = wrap_op(operand, rhs, bin);
         }
-        if (assign_op == 8) {
-            if (operand == std::numeric_limits<int>::min()) return false;
-            result = operand < 0 ? -operand : operand;
-        } else if (!assign(result, operand, assign_op)) return false;
+        result = wrap_op(result, operand, assign_op);
     }
     *dest = flags & 1 ? std::clamp(result, -999999, 999999) : result;
     if (in_parallel) check_automatic = true;
@@ -3024,7 +3055,6 @@ bool World::call_event(const Command& cmd) {
         return cmd.opcode == 300 && !cmd.texts.empty() && !cmd.texts.front().empty();
     }
     if (target->strings > 5 || target->numeric > 5 || count > 5 || texts > 5) return false;
-    if (target->strings != 0 && texts > target->strings) return false;
     // Older named calls can retain trailing literal zeroes after the
     // signature shrinks. Keep the encoded count for string offsets.
     size_t supplied = count;
@@ -3299,8 +3329,9 @@ bool World::database(const Command& cmd) {
     // -2 resets a whole table or a single row, using project defaults by field,
     // not whatever values happened to be in the game when it was loaded.
     if (!literal && !read && !op && (row == -2 || col == -2)) {
-        if ((row != -2 && size_t(row) >= t->numbers.size()) || t->fields.size() != t->defaults.size())
+        if ((row != -2 && row < 0) || t->fields.size() != t->defaults.size())
             return false;
+        if (row != -2 && size_t(row) >= t->numbers.size()) return true;
         const size_t first = row == -2 ? 0 : size_t(row);
         const size_t end = row == -2 ? t->numbers.size() : first + 1;
         for (size_t r = first; r < end; ++r) {
@@ -3312,7 +3343,18 @@ bool World::database(const Command& cmd) {
         }
         return true;
     }
-    if (row < 0 || col < 0 || size_t(col) >= t->fields.size()) return false;
+    if (row < 0 || col < 0) return false;
+    if (size_t(col) >= t->fields.size()) {
+        // Official WOLF returns 0 / empty string for out-of-range CDB field reads
+        // and ignores out-of-range CDB field writes (for example when a loop
+        // indexes past the 100-field CDB cap).
+        if (fixed) return false;
+        if (!read) return true;
+        if (value_address <= 0) return true;
+        if (auto* dest = variable(value_address)) return assign(*dest, 0, op);
+        if (auto* dest = string_variable(value_address)) return assign_text(*dest, {}, op);
+        return false;
+    }
     const auto key = t->fields[col];
     if (size_t(row) >= t->numbers.size()) {
         // Unallocated mutable rows and numeric user DB reads use project
@@ -3329,8 +3371,8 @@ bool World::database(const Command& cmd) {
         }
         // CDB scratch tables can grow on a real write in modern and old
         // projects. Ver3.19 changed growth on reads, not on writes.
-        // Keep valid row/schema bounds; fixed DBs remain read-only.
-        if (read || fixed || row > 9999 ||
+        // Official WOLF allows up to 100,000 rows (0..99999); fixed DBs remain read-only.
+        if (read || fixed || row > 99999 ||
             t->defaults.size() != t->fields.size()) return false;
         size_t numeric_count = 0, string_count = 0;
         for (auto field : t->fields) {
@@ -3373,7 +3415,8 @@ bool World::database(const Command& cmd) {
     if (read) {
         if (value_address <= 0) return true;
         auto* dest = variable(value_address);
-        return dest && assign(*dest, *cell, op);
+        if (!dest) return (a[3] & 1) != 0;
+        return assign(*dest, *cell, op);
     }
     return assign(*cell, value(value_address), op);
 }

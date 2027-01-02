@@ -1138,9 +1138,7 @@ bool World::title_picture(const Command& cmd) {
         if (blend >= 0 && blend <= 3) change.blend = blend;
         else if (blend != 15) return false;
         if (a[5] != unchanged) {
-            const int pattern = value(a[5]);
-            if (pattern < 1) return false;
-            change.pattern = pattern;
+            change.pattern = std::max(1, value(a[5]));
         }
         if (a[10] != unchanged) change.angle = value(a[10]);
         if (zoom_mode == 4) {
@@ -1246,11 +1244,10 @@ bool World::title_picture(const Command& cmd) {
             layer.y += camera.y;
         }
         if (layer.anchor > 4 || layer.blend > 3 ||
-            (layer.angle && (type == 3 || type == 4)) ||
-            (layer.blend == 3 && type == 2)) return false;
+            (layer.angle && (type == 3 || type == 4))) return false;
         if (type == 3 || type == 4) {
             int w = args.args[3], h = args.args[4];
-            if (args.args[5] != 1 || layer.file.empty()) return false;
+            if ((args.args[5] != 1 && args.args[5] != unchanged) || layer.file.empty()) return false;
             const auto proc = layer.file.front() == '<' ? parse_procedural_window(layer.file) : ProceduralWindow{};
             if (layer.file.front() == '<' && proc.kind == ProceduralWindow::Kind::none) return false;
             if (proc.kind == ProceduralWindow::Kind::line) {
@@ -1419,7 +1416,7 @@ void World::advance_title(int elapsed, int key) {
     if (choice_frame < 0 || elapsed < 0 || elapsed > 100000000)
         throw std::invalid_argument("Invalid title time");
     const int target = choice_frame + elapsed;
-    unsigned budget = 500000;
+    unsigned budget = 5000000;
     auto pulse_parallel = [&] {
         if (direction_pulse_at && *direction_pulse_at == clock && !queued_key) return;
         const int pulse = queued_key;

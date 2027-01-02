@@ -766,7 +766,7 @@ void World::resume() {
         forced_choice.reset();
         selection = 0;
     }
-    unsigned budget = 500000;
+    unsigned budget = 5000000;
     run_commands(budget);
 }
 
