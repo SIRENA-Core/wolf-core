@@ -53,7 +53,7 @@ void MapScene::actor(const std::string& file, int direction, int pattern, int x,
     int col = block * patterns + std::clamp(pattern, 0, patterns-1);
     const auto& fx = world.effects;
     auto shift = id ? fx.offset(*id) : Point{};
-    const auto flash = id && *id == fx.flashing ? 1 - fx.flash.progress(fx.now) : 0;
+    const auto flash = id ? fx.flash_strength(*id) : 0;
     // Sample at the centre of the moving cell, before any screen vibration.
     // A bush affects the bottom half-tile regardless of sprite sheet height.
     const auto& map = world.place.map;

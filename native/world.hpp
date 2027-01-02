@@ -33,6 +33,8 @@ struct Effects {
     Point center{160, 120}, displacement{};
     static constexpr int64_t player = -2;
     int64_t flashing = 0, vibrating = 0;
+    bool flash_repeating = false;
+    float flash_strength(int64_t actor) const;
     std::array<int, 3> tint{};
     int interval = 1;
     uint64_t now = 0;
@@ -213,6 +215,11 @@ private:
     int random_inclusive(int a, int b);
     int input_key = 0;
     int queued_key = 0;
+    // The input tick may already have run its parallel scripts in order to
+    // arbitrate a manual step against a scripted player displacement.
+    std::optional<uint64_t> direction_pulse_at;
+    bool direction_route_claimed = false;
+    bool poll_direction_route(int key);
     uint16_t held_keys = 0;
     std::array<bool, 200> keyboard_held{};
     std::array<bool, 200> keyboard_disabled{};

@@ -1572,6 +1572,29 @@ role)"}}
         require(!scene.unsupported && scene.effects.flashing == scene.current_event() &&
                 scene.effects.tint == std::array<int,3>{300,255,50});
         require(scene.effects.flash.progress(scene.effects.now + 15000) == 0.5f);
+        // Character automatic flash (selector 0x31) uses normal actor targets.
+        apply({290,0,{49,10,-2,0,30,0,0}});
+        require(!scene.unsupported && scene.effects.flashing == -2 &&
+                scene.effects.flash_repeating && scene.effects.flash_strength(-2) == 1);
+        auto repeating = scene.effects;
+        repeating.now = repeating.flash.start + 5000;
+        require(repeating.flash_strength(-2) == 0.5f && repeating.flash_strength(9) == 0);
+        repeating.now += 10000;
+        require(repeating.flash_strength(-2) == 0.5f && repeating.animated());
+        apply({290,0,{49,0,9,0,0,0,0}});
+        require(!scene.unsupported && scene.effects.flash_repeating);
+        apply({290,0,{49,10,11,0,30,0,0}});
+        require(!scene.unsupported && scene.effects.flashing == -2);
+        apply({290,0,{49,0,-2,0,30,0,0}});
+        require(!scene.unsupported && !scene.effects.flash_repeating &&
+                scene.effects.flash_strength(-2) == 0);
+        apply({290,0,{49,10,9,0,30,0,0}});
+        require(!scene.unsupported && scene.effects.flash_repeating &&
+                scene.effects.flash_strength(9) == 1);
+        apply({290,0,{49,10,9,0,0,0,0}});
+        require(!scene.unsupported && !scene.effects.flash_repeating &&
+                scene.effects.flash_strength(9) == 0);
+        apply({290,0,{1,30,-1,0,300,255,50}});
         apply({290,0,{1,30,-1,0,-1,0,0}});
         require(scene.unsupported == 290);
         // An absent map event must not replace an active effect.
@@ -1580,6 +1603,18 @@ role)"}}
         apply({290,0,{33,12,11,0,50,10,20}});
         require(!scene.unsupported && scene.effects.flashing == scene.current_event() &&
                 scene.effects.tint == std::array<int,3>{300,255,50});
+        // A stop can retain the displacement from the preceding vibration.
+        apply({290,0,{17,0,9,0,1,0,0}});
+        require(!scene.unsupported && scene.effects.offset(-2) == Point{2,1});
+        apply({290,0,{17,0,-2,0,2,1,0}});
+        require(!scene.unsupported && scene.effects.offset(-2) == Point{} &&
+                scene.effects.interval > 0 && !scene.effects.vibration.length);
+        apply({290,0,{17,1,9,0,1,0,4}});
+        require(!scene.unsupported && scene.effects.offset(9) == Point{1,0});
+        apply({290,0,{17,0,9,0,1,0,0}});
+        require(!scene.unsupported && scene.effects.offset(9) == Point{});
+        apply({290,0,{17,0,9,0,1,0,1}});
+        require(scene.unsupported == 290);
         apply({290,0,{17,0,11,0,0,3,3}});
         require(scene.unsupported == 290);
         apply({290,0,{1,12,11,0,301,10,20}});
@@ -2064,6 +2099,53 @@ role)"}}
         require(priority.message == "floor");
     }
 
+    // A fixed-position scene may place the player on blocked tiles, using
+    // facing to select invisible actions on adjacent blocked tiles. Floor
+    // interactions are still preferred for ordinary walkable cells.
+    {
+        World panel(data,transfer(data,{-1,1,1,1}));
+        panel.player = {4,4};
+        panel.facing = Facing::left;
+        panel.place.map.layers = 1;
+        panel.place.map.tiles.assign(size_t(panel.place.map.width)*panel.place.map.height, 0);
+        auto& flags = panel.set.flags.at(panel.set.tile_index(0));
+        flags = 15;
+        Page here, adjacent;
+        here.commands = {{101,0,{},{"underfoot"}}};
+        adjacent.commands = {{101,0,{},{"front"}}};
+        panel.place.map.events = {{1,"underfoot",4,4,{here}}, {2,"front",3,4,{adjacent}}};
+        require(!panel.can_stand(panel.player,false) && !panel.can_stand({3,4},false));
+        panel.interact();
+        require(panel.message == "front");
+        panel.interact();
+        panel.facing = Facing::right;
+        panel.interact();
+        require(panel.message == "underfoot");
+        panel.interact();
+        flags = 0;
+        panel.facing = Facing::left;
+        panel.interact();
+        require(panel.message == "underfoot");
+    }
+    // Recover from a wholly blocked source tile onto a real walkable
+    // tile, but not onto the transparent backdrop around a fixed scene.
+    {
+        World panel(data,transfer(data,{-1,1,1,1}));
+        panel.player = {4,4};
+        panel.place.map.events.clear();
+        panel.place.map.layers = 1;
+        panel.place.map.tiles.assign(size_t(panel.place.map.width)*panel.place.map.height, 100000);
+        panel.set.flags.at(0) = 0;
+        panel.set.flags.at(panel.set.slots) = 15;
+        panel.set.flags.at(panel.set.slots+1) = 0;
+        auto cell = [&](int x,int y) -> uint32_t& { return panel.place.map.tiles.at(size_t(x)*panel.place.map.height+y); };
+        cell(4,4) = 0;
+        cell(3,4) = 1;
+        require(!panel.can_move({4,4},Facing::right));
+        require(panel.can_move({4,4},Facing::left));
+        panel.step(Facing::right);
+        require(panel.player == Point{4,4} && panel.facing == Facing::right);
+    }
     // Legacy text decoder must take precedence over accidental UTF-8 validity
     // on non-ASCII bytes (e.g. GBK 0xC5 0xAE "女" also forms UTF-8 U+016E "Ů").
     {
@@ -3326,6 +3408,41 @@ role)"}}
         walking.interact();
         walking.advance_title(walk_frame+12);
         require(walking.message.empty());
+        // If a parallel event responds to the current directional key by
+        // ordering a forced player stride, that stride owns movement for
+        // the tick rather than applying a second, opposing voluntary stride.
+        auto reverse = walking;
+        reverse.db.common.clear();
+        reverse.place.map.width = 10;
+        reverse.place.map.height = 10;
+        reverse.place.map.layers = 1;
+        reverse.place.map.tiles.assign(100,0);
+        std::fill(reverse.set.flags.begin(), reverse.set.flags.end(), 0);
+        reverse.player = {5,5};
+        Event reverse_control{77,"reverse direction",0,0,{Page{}}};
+        reverse_control.pages.front().trigger = 2;
+        reverse_control.pages.front().commands = {
+            {123,0,{1100000,1}},
+            {111,0,{1,1100000,8,2}},{401,0,{1}},
+            {201,1,{-2},{},Route{{3,3,3,0,3,2},{{0,{}}}}},
+            {499,0,{}}
+        };
+        reverse.place.map.events = {reverse_control};
+        const auto reverse_start = reverse.player_half();
+        const auto reversed_move = reverse.step(Facing::up);
+        reverse.advance_title(walk_frame+32);
+        require(!reverse.unsupported && reverse.parallel_issues.empty() &&
+                reversed_move && reverse.player_half().x == reverse_start.x && reverse.player_half().y == reverse_start.y+1);
+        // Without a forced stride, a direction poll must not intercept
+        // normal input. This includes direction-driven menus and animation.
+        auto ordinary = reverse;
+        ordinary.place.map.events.clear();
+        ordinary.db.common.clear();
+        ordinary.player = {5,5};
+        const auto ordinary_start = ordinary.player_half();
+        require(ordinary.step(Facing::up));
+        ordinary.advance_title(walk_frame+64);
+        require(ordinary.player_half().x == ordinary_start.x && ordinary.player_half().y < ordinary_start.y);
         auto buttons = walking;
         buttons.place.map.events.clear();
         buttons.db.common = {

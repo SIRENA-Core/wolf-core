@@ -431,6 +431,15 @@ bool World::can_move(Point from, Facing dir) const {
     const auto from_block = tile_blocked(m, set, from, motion.remainder);
     const auto to_block = tile_blocked(m, set, to, motion.remainder);
     if (to_block == 15) return false;
+    // Preserve recovery from a blocked source onto a real floor, but do
+    // not let a voluntary recovery step escape into an all-empty backdrop.
+    // Explicit script routes use route_passable and retain their semantics.
+    if (from_block == 15) {
+        bool empty = true;
+        for (uint32_t layer = 0; layer < m.layers; ++layer)
+            if (set.tile_index(m.tile(to.x,to.y,layer)) != 0) { empty = false; break; }
+        if (empty) return false;
+    }
     if (motion.remainder != Point{} && is_partial_quarter(m, set, from)) {
         const Point mid_half{from.x + to.x + motion.remainder.x, from.y + to.y + motion.remainder.y};
         if (!footprint_passable(m, set, mid_half)) return false;
@@ -551,6 +560,23 @@ bool World::player_moving() const {
            action.target != player_half();
 }
 
+bool World::poll_direction_route(int key) {
+    if (!continuous()) return false;
+    if (direction_pulse_at && *direction_pulse_at == clock)
+        return direction_route_claimed;
+    direction_pulse_at = clock;
+    direction_route_claimed = false;
+    const auto before = player_half();
+    const auto map_before = place.name;
+    unsigned budget = 500000;
+    queued_key = 0;
+    input_key = key;
+    parallel_frame(parallel_issues,budget);
+    input_key = 0;
+    return direction_route_claimed || player_half() != before ||
+           place.name != map_before || motion.end > clock;
+}
+
 bool World::step(Facing dir) {
     const bool route_hold = motion.repeat && motion.repeat_steps.size() == 1 &&
         motion.repeat_steps.front().code == 47;
@@ -558,7 +584,7 @@ bool World::step(Facing dir) {
     // Parallel events poll the direction even when the requested step
     // meets a wall. Mode 1 suppresses movement but still allows polling.
     const int control = key_control.at(size_t(dir));
-    if (continuous() && control < 2) feed_key(int(dir));
+    if (control < 2 && poll_direction_route(int(dir))) return true;
     if (control) return false;
     facing = dir;
     const auto from = player_half();
@@ -604,10 +630,8 @@ bool World::step_diagonal(Facing horizontal, Facing vertical) {
     if (!can_walk() || motion.end > clock || route_hold) return false;
     const int h_ctrl = key_control.at(size_t(horizontal));
     const int v_ctrl = key_control.at(size_t(vertical));
-    if (continuous()) {
-        if (h_ctrl < 2) feed_key(int(horizontal));
-        if (v_ctrl < 2) feed_key(int(vertical));
-    }
+    if (v_ctrl < 2 && poll_direction_route(int(vertical))) return true;
+    if (v_ctrl >= 2 && h_ctrl < 2 && poll_direction_route(int(horizontal))) return true;
     if (h_ctrl && v_ctrl) return false;
     if (h_ctrl) return step(vertical);
     if (v_ctrl) return step(horizontal);
@@ -1228,7 +1252,13 @@ void World::interact() {
     // overlapping action underfoot. A range-only or extended half-cell
     // match retains the legacy fallback order, so floor actions still work.
     if (auto direct = action_at(target,true,false,true)) {
-        if (const auto* dp = active_page(*direct); dp && solid_actor(*direct, *dp))
+        // Fixed-position scenes can intentionally put the player on a
+        // blocked tile. An exact foreground action on another blocked tile
+        // is selected by facing, even if it has no sprite. Ordinary walkable
+        // floor actions keep the existing precedence.
+        if (const auto* dp = active_page(*direct); dp &&
+            (solid_actor(*direct, *dp) ||
+             (!can_stand(player,false) && !can_stand(target,false))))
             return trigger(*direct);
     }
     if (auto here = action_at(player,false,false)) return trigger(*here);

@@ -27,9 +27,15 @@ std::array<int,4> Effects::screen_flash() const {
     return {pulse_color[0],pulse_color[1],pulse_color[2],alpha};
 }
 
+float Effects::flash_strength(int64_t actor) const {
+    if (actor != flashing || !flash.length || now < flash.start) return 0;
+    if (!flash_repeating) return 1 - flash.progress(now);
+    return 1 - float((now - flash.start) % flash.length) / float(flash.length);
+}
+
 bool Effects::animated() const {
     return tone_change.progress(now) < 1 || zoom.progress(now) < 1 || shake.progress(now) < 1 ||
-           flash.progress(now) < 1 || vibration.progress(now) < 1 || screen_pulse.progress(now) < 1;
+           (flash_repeating && flash.length) || flash.progress(now) < 1 || vibration.progress(now) < 1 || screen_pulse.progress(now) < 1;
 }
 
 Point Effects::offset() const {
@@ -182,20 +188,36 @@ bool World::effect(const Command& cmd) {
     const int64_t target = id == -1 ? int64_t(event_id) : id;
     const bool missing_actor = id >= 0 && std::none_of(place.map.events.begin(), place.map.events.end(),
         [target](const Event& event) { return event.id == target; });
-    if (a[0] == 1 || a[0] == 33) {
+    if (a[0] == 1 || a[0] == 33 || a[0] == 49) {
         // Additive character flash (0x01) and auto-flash/blink (0x21) gains can
         // exceed one full copy of the source sprite. Keep the gain until blending.
         if (x < 0 || x > 300 || y < 0 || y > 300 || z < 0 || z > 300) return false;
         if (missing_actor) return true;
+        // 0x31 character automatic flash repeats a decaying color flash
+        // until either the interval or all RGB amounts are reset.
+        if (a[0] == 49 && (!duration || !(x || y || z))) {
+            if (effects.flashing == target && effects.flash_repeating) {
+                effects.flash = {};
+                effects.flash_repeating = false;
+            }
+            return true;
+        }
+        effects.flash_repeating = a[0] == 49;
         effects.tint = {x, y, z};
         effects.flashing = target;
         effects.flash = {clock, uint64_t(duration) * 1000};
         return true;
     }
     if (a[0] == 17) {
-        if (!duration || duration > 600 || x < -64 || x > 64 || y < -64 || y > 64 ||
-            z < 0 || z > 10000) return false;
+        if (duration > 600 || x < -64 || x > 64 || y < -64 || y > 64 ||
+            z < 0 || z > 10000 || (!duration && z)) return false;
         if (missing_actor) return true;
+        // Zero repetitions stop the target's vibration. The interval may be
+        // zero on a stop and must never become the divisor in Effects::offset.
+        if (!z) {
+            if (effects.vibrating == target) effects.vibration = {};
+            return true;
+        }
         effects.vibrating = target;
         effects.displacement = {x, y};
         effects.interval = duration;

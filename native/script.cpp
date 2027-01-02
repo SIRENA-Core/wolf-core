@@ -1565,6 +1565,17 @@ bool World::start_route(const Command& cmd) {
     if (event && !frames.empty() && frames.front().interaction &&
         frames.front().interaction->event == event->id)
         frames.front().interaction.reset();
+    // A parallel script actually ordering a player stride on this input tick
+    // takes precedence over the default direction. A graphic/turn/speed
+    // change does not consume the normal move. Even a blocked scripted stride
+    // owns the input, otherwise its opposite default step would leak through.
+    if (id == -2 && executing_parallel && direction_pulse_at &&
+        *direction_pulse_at == clock &&
+        std::any_of(steps.begin(), steps.end(), [](const Step& step) {
+            return step.code <= 7 || (step.code >= 16 && step.code <= 21) ||
+                   step.code == 53 || step.code == 54;
+        }))
+        direction_route_claimed = true;
     actor->actions = std::move(pending);
     actor->next = 0;
     actor->autonomous = false;

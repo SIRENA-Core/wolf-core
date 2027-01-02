@@ -1379,6 +1379,7 @@ void World::advance_title(int elapsed, int key) {
     const int target = choice_frame + elapsed;
     unsigned budget = 500000;
     auto pulse_parallel = [&] {
+        if (direction_pulse_at && *direction_pulse_at == clock && !queued_key) return;
         const int pulse = queued_key;
         queued_key = 0;
         input_key = pulse;
