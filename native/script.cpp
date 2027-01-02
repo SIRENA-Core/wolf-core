@@ -448,9 +448,9 @@ bool World::execute(const Command& cmd) {
                     return true;
                 }
             }
-            // A break outside a loop has no target in this event.
-            // Leave the caller's loop intact and continue with the next command.
-            return cmd.opcode == 171;
+            // Break (171) or continue (176) outside a loop has no target in
+            // this event. Leave the caller's loop intact and keep executing.
+            return cmd.opcode == 171 || cmd.opcode == 176;
         case 178:
             // Resume non-picture rendering. The VM currently always draws
             // the live map (177 freeze is still unsupported), so resuming
@@ -797,7 +797,7 @@ int World::etc_value(int property) const {
         return int(std::min<uint64_t>((clock - bgs_track.start) * uint64_t(bgs_track.pitch) / 6000, 36000000));
     case 5: return bgm_track.active ? bgm_track.duration_ms : 0;
     case 6: return bgs_track.active ? bgs_track.duration_ms : 0;
-    case 7: return (pressed_buttons & 1) ? 2 : pointer_buttons & 1;
+    case 7: return mouse_disabled ? 0 : (pressed_buttons & 1) ? 2 : pointer_buttons & 1;
     case 14: return int(event_id);
     case 15: return int(place.map.width);
     case 16: return int(place.map.height);
@@ -943,14 +943,30 @@ bool World::variable_plus(const Command& cmd) {
 
 bool World::control_keys(const Command& cmd) {
     if (cmd.args.empty() || cmd.args.size() > 2 || !cmd.texts.empty()) return false;
-    if (cmd.args.size() == 2) {
-        // Newer editor builds emit a two-argument key-input control form
-        // (0x10000000 flags followed by a key code). It adjusts input state
-        // rather than halting the script; accept it while keeping the
-        // existing single-argument permission flags below.
+    const uint32_t bits = cmd.args[0];
+    // Device permissions are separate from basic action masks.
+    // High byte 0x10, byte 1 allow/deny, byte 0 keyboard/mouse/pad/all.
+    if ((bits & ~0x103u) == 0x10000000u) {
+        const unsigned device = bits & 3;
+        const bool deny = (bits & 0x100) != 0;
+        if (device == 0) {
+            if (cmd.args.size() != 2) return false;
+            const int code = value(cmd.args[1]);
+            if (code == -1) {
+                keyboard_disabled.fill(deny);
+                return true;
+            }
+            if (code < 100 || code > 299) return false;
+            keyboard_disabled[code - 100] = deny;
+        } else {
+            if (cmd.args.size() != 1) return false;
+            if (device == 3) keyboard_disabled.fill(deny);
+            if (device & 1) mouse_disabled = deny;
+            if (device & 2) pad_disabled = deny;
+        }
         return true;
     }
-    const uint32_t bits = cmd.args[0];
+    if (cmd.args.size() != 1) return false;
     if ((bits >> 8) > 2 || (bits & 8)) return false;
     constexpr int keys[] = {10,11,12,0,2,4,6,8};
     for (int i = 0; i < 8; ++i)
@@ -970,8 +986,8 @@ bool World::read_key(const Command& cmd) {
         if (a.size() != 3 || (a[1] & ~0x1181)) return false;
         const int code = value(a[2]);
         if (code < 100 || code > 299) return false;
-        const bool down = input_key == code || keyboard_held[code - 100] ||
-            virtual_keyboard_matches(code,input_key,held_keys,key_control,keyboard_held);
+        const bool down = !keyboard_disabled[code - 100] && (input_key == code || keyboard_held[code - 100] ||
+            virtual_keyboard_matches(code,input_key,held_keys,key_control,keyboard_held));
         if (!down && (a[1] & 0x80))
             key_wait = KeyWait{a[0], 0, code};
         else
@@ -985,7 +1001,7 @@ bool World::read_key(const Command& cmd) {
             key_wait = KeyWait{a[0], a[1] & 0xfff};
             return true;
         }
-        *dest = mouse_button(a[1], pointer_buttons);
+        *dest = mouse_disabled ? 0 : mouse_button(a[1], pointer_buttons);
         return true;
     }
     // Keyboard (0x100) or Gamepad (0x200) non-waiting device poll.
@@ -1068,13 +1084,13 @@ bool World::submit_text(std::string text) {
 
 bool World::key_wait_accepts(int key) const {
     return key_wait && (key_wait->raw_key ?
-        (key == key_wait->raw_key ||
+        !keyboard_disabled[key_wait->raw_key - 100] && (key == key_wait->raw_key ||
          virtual_keyboard_matches(key_wait->raw_key,key,0,key_control,keyboard_held)) :
         accepts_key(key_wait->mask, key) && key_control[key] < 2);
 }
 
 bool World::poll_pointer_key_wait(unsigned& budget) {
-    if (!key_wait || (key_wait->mask & 0xf00) != 0x300) return false;
+    if (mouse_disabled || !key_wait || (key_wait->mask & 0xf00) != 0x300) return false;
     const int button = mouse_button(key_wait->mask, pressed_buttons);
     if (!button) return false;
     capture_legacy_pages();
@@ -2219,10 +2235,12 @@ void World::run_parallel(Parallel& task, uint32_t owner, std::vector<ScriptIssue
         const int raw = task.key_wait->raw_key;
         const int mask = task.key_wait->mask;
         if (raw) {
+            if (keyboard_disabled[raw - 100]) return;
             if (input_key != raw && !keyboard_held[raw - 100] &&
                 !virtual_keyboard_matches(raw,input_key,held_keys,key_control,keyboard_held)) return;
             wait_result = raw;
         } else if ((mask & 0xf00) == 0x300) {
+            if (mouse_disabled) return;
             const int btn = mouse_button(mask, pressed_buttons);
             if (!btn) return;
             wait_result = btn;

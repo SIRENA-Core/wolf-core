@@ -1383,7 +1383,14 @@ role)"}}
          {121,2,{count,1,0,256}}, {176,2}, {499,1}, {999,1}, {498,0},
          {101,0,{}, {R"(\v[0])"}}});
     require(!w.unsupported && w.message == "3");
-    run({{176,0}});
+    // A callee with no enclosing loop must leave the caller's iteration intact.
+    w.db.common.front().program = {{111,0,{1,0,0,2}}, {401,0,{1}}, {176,1}, {499,0},
+                                   {121,0,{count,1,0,256}}};
+    run({{121,0,{count,0,0,0}}, {179,0,{2}}, {210,1,{500000,0}},
+         {121,1,{count,10,0,256}}, {498,0}, {101,0,{}, {R"(\v[0])"}}});
+    require(!w.unsupported && w.message == "22");
+    w.interact();
+    run({{176,0,{1}}});
     require(w.unsupported == 176);
     // Common-event recursion is legal up to the official 500 call layers.
     // The old 64-frame guard misreported the next command (such as 171) as
@@ -2357,6 +2364,11 @@ role)"}}
         auto zw = World::choose_title(zt, 0);
         require(zw.unsupported == 0);
         require(!zw.layers().empty() && zw.layers().front().tone == std::array<int,3>{50,60,70});
+        // Picture tone channels saturate even for wide script values.
+        zero_end.pages.front().commands[3] = {290,1,{16,0,2,2,-999,70,999}};
+        auto saturated = World::choose_title(World::title_event(zero_end,system),0);
+        require(!saturated.unsupported && !saturated.layers().empty() &&
+                saturated.layers().front().tone == std::array<int,3>{0,70,200});
         // op=121 abs assignment (assign_op=8) combined with binary rhs_op (e.g. 0x1800 = |a - b|).
         Event abs_ev{1,"abs_ev",0,0,{Page{}}};
         abs_ev.pages.front().trigger = 1;
@@ -3329,6 +3341,21 @@ role)"}}
         buttons.feed_key(12);
         buttons.advance_title(walk_frame+15);
         require(buttons.message == "12");
+        // A timed foreground wait does not consume the parallel confirm pulse.
+        auto timed = walking;
+        Event delay{75,"delay",uint32_t(timed.player.x),uint32_t(timed.player.y),{Page{}}};
+        delay.pages.front().commands = {{180,0,{30}}, {101,0,{},{"finished"}}};
+        timed.place.map.events = {delay};
+        timed.db.common = {{68,"listener",0,0,-1,{
+            {123,0,{1600000,0x90}}, {121,0,{2000042,1,0,256}}},3,count,0}};
+        timed.interact();
+        timed.advance_title(walk_frame+15);
+        require(timed.waiting() && timed.global_number(42) == 0);
+        timed.interact();
+        timed.advance_title(walk_frame+18);
+        require(timed.waiting() && timed.global_number(42) == 1);
+        timed.advance_title(walk_frame+45);
+        require(timed.message == "finished" && timed.global_number(42) == 1);
         auto waiter = walking;
         waiter.db.common = {{68,"wait",0,0,-1,{
             {123,0,{1600000,0x90}}, {121,0,{count,1600000,0,0}}, {180,0,{60}}},3,count,0}};
@@ -3578,6 +3605,40 @@ role)"}}
         gauge.set_keyboard_key(136, true);
         require(!gauge.awaiting_key() && gauge.message == "135 136");
         gauge.set_keyboard_key(136, false);
+        // Device permission is independent of the basic key mask. A single
+        // keyboard code can be blocked, then restored by allowing all devices.
+        gauge.dismiss();
+        gauge.set_keyboard_key(135,true);
+        gauge.set_keyboard_key(136,true);
+        gauge.place.map.events.front().pages.front().commands = {
+            {126,0,{0x10000100,135}},
+            {123,0,{count,0x1101,135}},
+            {123,0,{count+1,0x1101,136}},
+            {126,0,{0x10000103}},
+            {123,0,{count+2,0x1101,136}},
+            {126,0,{0x10000003}},
+            {123,0,{count+3,0x1101,135}},
+            {101,0,{}, {R"(\v[0] \v[1] \v[2] \v[3])"}}
+        };
+        gauge.interact();
+        require(!gauge.unsupported && gauge.message == "0 136 0 135");
+        // Keyboard selector -1 covers every physical key. It does not alter
+        // the basic action mask, and a single key may be re-enabled first.
+        gauge.dismiss();
+        gauge.place.map.events.front().pages.front().commands = {
+            {126,0,{0x10000100,-1}},
+            {123,0,{count,0x1101,135}},
+            {126,0,{0x10000000,136}},
+            {123,0,{count+1,0x1101,136}},
+            {123,0,{count+2,0x1101,135}},
+            {126,0,{0x10000000,-1}},
+            {123,0,{count+3,0x1101,135}},
+            {101,0,{}, {R"(\v[0] \v[1] \v[2] \v[3])"}}
+        };
+        gauge.interact();
+        require(!gauge.unsupported && gauge.message == "0 136 0 135");
+        gauge.set_keyboard_key(135,false);
+        gauge.set_keyboard_key(136,false);
         // Returning call to a callee with result == -1 ignores writeback (Game.exe semantics).
         // Also verify ranged 121 skips string slots (1600005..1600009) and 250 col=-3 row name query.
         gauge.dismiss();

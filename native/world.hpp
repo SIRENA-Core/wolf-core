@@ -215,6 +215,8 @@ private:
     int queued_key = 0;
     uint16_t held_keys = 0;
     std::array<bool, 200> keyboard_held{};
+    std::array<bool, 200> keyboard_disabled{};
+    bool mouse_disabled = false, pad_disabled = false;
     int pointer_query_frame = -2;
     int pointer_frame = -1;
     int pending_buttons = 0, pointer_buttons = 0, pressed_buttons = 0;
