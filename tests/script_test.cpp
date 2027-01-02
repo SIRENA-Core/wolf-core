@@ -5116,6 +5116,91 @@ role)"}}
         }
     }
 
+    // Automatic common events (trigger low nibble == 1) drive title startup when the
+    // initial map has no automatic map event, including op=300 calls, op=172 abort,
+    // op=123 live menus, op=102 choices, and follow-up auto-start common transitions.
+    {
+        Event dummy{};
+        dummy.id = 0;
+        dummy.pages.push_back(Page{});
+        dummy.pages[0].trigger = 0; // non-automatic map event only
+
+        // Case 1: Live key-driven title via auto-start common event + op=300 + op=172 + follow-up transition.
+        Common skipped{};
+        skipped.id = 1;
+        skipped.name = "MainLoop";
+        skipped.trigger = 0x21; // auto-start when V[0] == 1
+        skipped.condition_address = 2000000;
+        skipped.condition_value = 1;
+        skipped.program = {
+            {121, 0, {2000002, 77, 0, 0}},
+            {123, 0, {2000003, 0x90}}, // wait for confirm
+        };
+
+        Common helper{};
+        helper.id = 2;
+        helper.name = "InitHelper";
+        helper.trigger = 0; // call-only
+        helper.program = {
+            {121, 0, {2000001, 42, 0, 0}},
+            {172, 0, {}}, // abort helper early
+            {121, 0, {2000001, 999, 0, 0}}, // must not run
+        };
+
+        Common common_boot{};
+        common_boot.id = 3;
+        common_boot.name = "TitleCommon";
+        common_boot.trigger = 0x21; // auto-start when V[0] == 0
+        common_boot.condition_address = 2000000;
+        common_boot.condition_value = 0;
+        common_boot.program = {
+            {106, 0, {}, {"debug checkpoint"}},
+            {300, 0, {0, 0}, {"InitHelper"}},
+            {123, 0, {2000004, 0x90}}, // wait for confirm
+            {121, 0, {2000000, 1, 0, 0}}, // flip V[0] = 1 so MainLoop triggers next
+            {172, 0, {}},
+            {121, 0, {2000001, 888, 0, 0}}, // must not run
+        };
+
+        const auto ct = World::title_common({}, {skipped, helper, common_boot}, {dummy});
+        require(ct.continuation != nullptr);
+        require(ct.live_menu);
+        require(ct.choices.empty());
+        require(ct.continuation->global_number(1) == 42);
+        require(ct.continuation->global_number(2) == 0);
+
+        World cw = *ct.continuation;
+        cw.advance_title(1);
+        require(!cw.unsupported && cw.awaiting_key());
+        cw.advance_title(2, 10); // press confirm -> V[0]=1 -> TitleCommon aborts -> MainLoop queued
+        cw.advance_title(3);     // next frame runs MainLoop
+        require(!cw.unsupported);
+        require(cw.global_number(0) == 1);
+        require(cw.global_number(1) == 42);
+        require(cw.global_number(2) == 77);
+        require(cw.awaiting_key());
+
+        // Case 2: Standard op=102 choice menu driven by an auto-start common event.
+        Common choice_boot{};
+        choice_boot.id = 10;
+        choice_boot.name = "ChoiceTitle";
+        choice_boot.trigger = 0x21; // auto-start when V[0] == 0
+        choice_boot.condition_address = 2000000;
+        choice_boot.condition_value = 0;
+        choice_boot.program = {
+            {102, 0, {2}, {"Start", "Quit"}},
+            {401, 0, {2}},
+            {121, 1, {2000005, 1, 0, 0}},
+            {401, 0, {3}},
+            {175, 1, {}},
+            {499, 0, {}},
+        };
+        const auto mt = World::title_common({}, {choice_boot}, {dummy});
+        require(mt.continuation != nullptr);
+        require(mt.choices.size() == 2);
+        require(mt.choices[0].label == "Start" && mt.choices[1].label == "Quit");
+    }
+
 }
 int run_save_cli(const std::string& mode, const fs::path& game, const fs::path& save_dir) {
     const fs::path data = game / "Data";

@@ -175,6 +175,8 @@ struct World {
     // Evaluate the startup page without loading map textures or assuming a party schema.
     static Title title_event(const Event& event, const std::vector<Table>& system,
                              std::vector<Common> common = {}, std::vector<Event> siblings = {});
+    static Title title_common(const std::vector<Table>& system,
+                              std::vector<Common> common, std::vector<Event> siblings = {});
     static void update_menu(const Title& title, std::unique_ptr<World>& menu,
                             size_t index, int elapsed);
     static World choose_title(const Title& title, size_t index, int menu_elapsed = 0,
@@ -392,6 +394,9 @@ private:
     bool transfer_player(PlayerTransfer target);
     std::optional<PlayerTransfer> pending_transfer;
     Title evaluate_title(const Event& event, const Startup& startup);
+    Title evaluate_common_title(const Common& common, const Startup& startup);
+    Title evaluate_title_loop(const Event* event, const Page* page,
+                              const std::vector<Command>& initial_commands);
     Title evaluate_parallel_title(const Startup& startup);
     std::map<std::pair<std::string, uint32_t>, std::array<int, 10>> locals;
     std::map<int, int> globals;

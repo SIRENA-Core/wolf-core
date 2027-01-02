@@ -625,6 +625,19 @@ Title World::title_event(const Event& event, const std::vector<Table>& system,
     return vm.evaluate_title(event, {});
 }
 
+Title World::title_common(const std::vector<Table>& system,
+                          std::vector<Common> common, std::vector<Event> siblings) {
+    World vm;
+    vm.place.map.events = std::move(siblings);
+    vm.db.system = system;
+    vm.db.common = std::move(common);
+    for (const auto& entry : vm.db.common) {
+        auto title = vm.evaluate_common_title(entry, {});
+        if (!title.choices.empty() || title.continuation) return title;
+    }
+    return {};
+}
+
 void World::begin_choices() {
     // Sys3/4/8/14 are captured when command 102 opens. Parallel writes are for
     // the next menu, unlike Sys5/6 which can move an active pause cursor.
@@ -642,7 +655,6 @@ void World::format_choice(Choice& choice) {
 }
 
 Title World::evaluate_title(const Event& event, const Startup& startup) {
-    const auto& system = db.system;
     config = startup;
     hero = startup.hero;
     sys[84] = startup.tile_size == 32 ? 1 : 0;
@@ -659,6 +671,31 @@ Title World::evaluate_title(const Event& event, const Startup& startup) {
     // may request a rescan while its menu is open, just as on a normal map.
     automatic_pages[event.id] = size_t(page - event.pages.data());
     frames.push_back({page->commands, 0, 0});
+    return evaluate_title_loop(&event, page, page->commands);
+}
+
+Title World::evaluate_common_title(const Common& common, const Startup& startup) {
+    config = startup;
+    hero = startup.hero;
+    sys[84] = startup.tile_size == 32 ? 1 : 0;
+    sys[115] = startup.version;
+    sys[116] = startup.width;
+    sys[117] = startup.height;
+    sys[119] = startup.base_scale();
+    if ((common.trigger & 15) != 1 || !common_condition_met(common)) return {};
+    title_scene = true;
+    sys[13] = 1;
+    event_id = 0;
+    speaker = common.name;
+    Call call;
+    call.id = common.id;
+    frames.push_back({common.program, 0, 0, call});
+    return evaluate_title_loop(nullptr, nullptr, common.program);
+}
+
+Title World::evaluate_title_loop(const Event* event, const Page* page,
+                                 const std::vector<Command>& initial_commands) {
+    const auto& system = db.system;
     Title title;
     if (system.size() > 10) {
         const auto& table = system[10];
@@ -681,11 +718,12 @@ Title World::evaluate_title(const Event& event, const Startup& startup) {
     unsigned budget = 200000, parallel_budget = 500000;
     for (;;) {
         if (frames.empty()) {
-            const Page* next = active_page(event);
+            if (!event) return {};
+            const Page* next = active_page(*event);
             if (!next || next->trigger != 1) return {};
-            const size_t index = size_t(next - event.pages.data());
-            if (automatic_pages[event.id] == index) return {};
-            automatic_pages[event.id] = index;
+            const size_t index = size_t(next - event->pages.data());
+            if (automatic_pages[event->id] == index) return {};
+            automatic_pages[event->id] = index;
             page = next;
             frames.push_back({page->commands, 0, 0});
         }
@@ -707,7 +745,7 @@ Title World::evaluate_title(const Event& event, const Startup& startup) {
             title.menu_y = sys[4];
             title.window = sys[14] != 0;
             title.live_menu = true;
-            title.commands = page->commands;
+            title.commands = page ? page->commands : initial_commands;
             const int fog = sys[61];
             if (fog >= 0 && system.size() > 13 && size_t(fog) < system[13].strings.size() &&
                 !system[13].strings[fog].empty() && system[13].numbers.at(fog).size() >= 3) {
@@ -743,7 +781,7 @@ Title World::evaluate_title(const Event& event, const Startup& startup) {
                     return std::any_of(e.pages.begin(), e.pages.end(),
                                        [](const Page& p) { return p.trigger == 2; });
                 });
-            title.commands = page->commands;
+            title.commands = page ? page->commands : initial_commands;
             const int fog = sys[61];
             if (fog >= 0 && system.size() > 13 && size_t(fog) < system[13].strings.size() &&
                 !system[13].strings[fog].empty() && system[13].numbers.at(fog).size() >= 3) {
@@ -760,9 +798,9 @@ Title World::evaluate_title(const Event& event, const Startup& startup) {
         }
         ++frame.pc;
         switch (cmd.opcode) {
-        case 103: break;
+        case 99: case 103: case 106: case 107: break;
         case 105: case 111: case 112: case 121: case 122: case 124: case 126:
-        case 170: case 171: case 176: case 179: case 210: case 212: case 213:
+        case 170: case 171: case 172: case 176: case 179: case 210: case 212: case 213:
         case 221: case 222: case 250: case 251: case 300: case 498: case 499: {
             const auto code = cmd.opcode;
             if (!execute(cmd)) {
@@ -1407,6 +1445,15 @@ void World::advance_title(int elapsed, int key) {
             frames.push_back({next->commands, 0, 0});
             return true;
         }
+        for (const auto& common : db.common) {
+            if ((common.trigger & 15) != 1 || !common_condition_met(common)) continue;
+            Call call;
+            call.id = common.id;
+            event_id = 0;
+            speaker = common.name;
+            frames.push_back({common.program, 0, 0, call});
+            return true;
+        }
         return false;
     };
     auto wake_title_page = [&] {
@@ -1555,14 +1602,23 @@ Title World::load_title() {
             title.image = picture_asset(title.continuation->data, title.initial_pictures.front().file);
         return title;
     }
-    auto parallel = evaluate_parallel_title(startup);
-    if (parallel.continuation) {
-        parallel.startup = startup;
-        if (!parallel.initial_pictures.empty() && !parallel.initial_pictures.front().file.empty() &&
-            !parallel.initial_pictures.front().file.starts_with('<'))
-            parallel.image = picture_asset(parallel.continuation->data,
-                                           parallel.initial_pictures.front().file);
-        return parallel;
+    for (const auto& common : db.common) {
+        auto title = evaluate_common_title(common, startup);
+        if (title.choices.empty() && !title.continuation) continue;
+        title.startup = startup;
+        if (!title.initial_pictures.empty() && !title.initial_pictures.front().file.empty() &&
+            !title.initial_pictures.front().file.starts_with('<'))
+            title.image = picture_asset(title.continuation->data, title.initial_pictures.front().file);
+        return title;
+    }
+    auto parallel_result = evaluate_parallel_title(startup);
+    if (parallel_result.continuation) {
+        parallel_result.startup = startup;
+        if (!parallel_result.initial_pictures.empty() && !parallel_result.initial_pictures.front().file.empty() &&
+            !parallel_result.initial_pictures.front().file.starts_with('<'))
+            parallel_result.image = picture_asset(parallel_result.continuation->data,
+                                                  parallel_result.initial_pictures.front().file);
+        return parallel_result;
     }
     throw std::runtime_error("No supported automatic title event on " + startup.map);
 }
