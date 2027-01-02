@@ -196,6 +196,30 @@ void test(const fs::path& root) {
         key.press(10);
         require(key.message == "confirmed");
     }
+    // A timed choice is interrupted only by a separate parallel event. Its
+    // forced-stop branch sees the selected cursor in Sys20, never a normal branch.
+    {
+        auto select = caller;
+        select.pages.front().commands = {
+            {102,0,{1},{"start"}}, {401,0,{2}},
+            {102,1,{0x412},{"dodge","stay"}},
+            {401,1,{2}}, {121,2,{2000050,1,0,4}},
+            {401,1,{3}}, {121,2,{2000050,2,0,4}},
+            {402,1,{102}}, {121,2,{2000050,9,0,4}},
+            {121,2,{2000051,9000020,0,0}}, {499,1},
+            {101,1,{},{"after"}}, {499,0}};
+        Event timer{43,"choice timer",0,0,{Page{}}};
+        timer.pages.front().trigger = 2;
+        timer.pages.front().commands = {{180,0,{2}}, {104,0}, {104,0}, {180,0,{30}}};
+        auto timed = World::title_event(select,system,{}, {timer});
+        auto interrupted = World::choose_title(timed,0);
+        require(interrupted.options.size() == 2);
+        interrupted.selection = 1;
+        interrupted.advance_title(3);
+        require(!interrupted.unsupported && interrupted.parallel_issues.empty() &&
+                interrupted.options.empty() && interrupted.global_number(50) == 9 &&
+                interrupted.global_number(51) == 1 && interrupted.message == "after");
+    }
     Event cursor{42,"cursor",0,0,{Page{}}};
     cursor.pages.front().trigger = 2;
     cursor.pages.front().commands = {{210,0,{500013,0}}};
@@ -1613,9 +1637,34 @@ role)"}}
         require(!scene.unsupported && scene.effects.offset(9) == Point{1,0});
         apply({290,0,{17,0,9,0,1,0,0}});
         require(!scene.unsupported && scene.effects.offset(9) == Point{});
+        // A nonzero repeat count with zero period uses one render tick,
+        // the minimum representable interval; count zero remains a stop.
         apply({290,0,{17,0,9,0,1,0,1}});
-        require(scene.unsupported == 290);
-        apply({290,0,{17,0,11,0,0,3,3}});
+        require(!scene.unsupported && scene.effects.interval == 1 &&
+                scene.effects.vibration.length == 1000);
+        apply({290,0,{17,0,-1,0,0,3,3}});
+        require(!scene.unsupported && scene.effects.interval == 1 &&
+                scene.effects.vibration.length == 3000);
+        {
+            auto old_now = scene.effects.now;
+            const auto start = scene.effects.vibration.start;
+            const auto target = scene.effects.vibrating;
+            scene.effects.now = start;
+            require(scene.effects.offset(target) == Point{0,3});
+            scene.effects.now = start + 1000;
+            require(scene.effects.offset(target) == Point{0,-3});
+            scene.effects.now = start + 2000;
+            require(scene.effects.offset(target) == Point{0,3});
+            scene.effects.now = start + 3000;
+            require(scene.effects.offset(target) == Point{});
+            scene.effects.now = old_now;
+        }
+        apply({290,0,{17,0,11,0,0,3,3}}); // absent actor keeps current effect
+        require(!scene.unsupported && scene.effects.vibration.length == 3000 &&
+                scene.effects.vibrating == scene.current_event());
+        apply({290,0,{17,0,-1,0,0,0,0}}); // all-zero parameters stop target
+        require(!scene.unsupported && !scene.effects.vibration.length);
+        apply({290,0,{17,-1,11,0,0,3,3}});
         require(scene.unsupported == 290);
         apply({290,0,{1,12,11,0,301,10,20}});
         require(scene.unsupported == 290);
@@ -2146,6 +2195,43 @@ role)"}}
         panel.step(Facing::right);
         require(panel.player == Point{4,4} && panel.facing == Facing::right);
     }
+    // A wide pool-inspection zone may overlap an exact invisible action
+    // on a wall tile (e.g. valve). Preserve an exact floor action and
+    // broad-zone fallback when facing away.
+    {
+        World valve(data,transfer(data,{-1,1,1,1}));
+        valve.player = {4,4};
+        valve.facing = Facing::left;
+        valve.place.map.layers = 1;
+        valve.place.map.tiles.assign(size_t(valve.place.map.width)*valve.place.map.height,100000);
+        valve.set.flags.at(0) = 0;
+        valve.set.flags.at(valve.set.slots) = 15;
+        valve.place.map.tiles.at(size_t(3)*valve.place.map.height+4) = 0;
+        Page zone, front;
+        zone.range_x = 14;
+        zone.range_y = 8;
+        zone.route.settings[4] = 35;
+        zone.commands = {{101,0,{},{ "pool" }}};
+        front.route.settings[4] = 35;
+        front.commands = {{101,0,{},{ "valve" }}};
+        valve.place.map.events = {{2,"valve",3,4,{front}}, {11,"pool",1,1,{zone}}};
+        require(valve.can_stand(valve.player,false) && !valve.can_stand({3,4},false));
+        valve.interact();
+        require(valve.message == "valve");
+        valve.interact();
+        valve.facing = Facing::right;
+        valve.interact();
+        require(valve.message == "pool");
+        valve.interact();
+        valve.facing = Facing::left;
+        auto& area = valve.place.map.events.back();
+        area.x = 4;
+        area.y = 4;
+        area.pages.front().range_x = 0;
+        area.pages.front().range_y = 0;
+        valve.interact();
+        require(valve.message == "pool");
+    }
     // Legacy text decoder must take precedence over accidental UTF-8 validity
     // on non-ASCII bytes (e.g. GBK 0xC5 0xAE "女" also forms UTF-8 U+016E "Ů").
     {
@@ -2300,6 +2386,69 @@ role)"}}
         require(back.facing == Facing::up);
     }
 
+    // Relative player routes must start at the facing set by manual movement,
+    // not the actor direction cached by the previous scripted movement.
+    {
+        World walk(data,transfer(data,{-1,1,1,1}));
+        walk.place.map.width = 12;
+        walk.place.map.height = 12;
+        walk.place.map.tiles.assign(size_t(walk.place.map.layers)*144,0);
+        walk.set.flags.assign(64,0);
+        walk.config.step_width = 2;
+        walk.place.map.events.clear();
+        walk.player = {5,5};
+        require(walk.step(Facing::up));
+        walk.update(200);
+        Event action{1,"relative",5,4,{Page{}}};
+        action.pages.front().commands = {{201,0,{-2},{},Route{{3,3,3,0,0,2},{{20,{}}}}}};
+        walk.place.map.events = {action};
+        walk.interact();
+        walk.update(500);
+        require(walk.player == Point{5,5} && walk.facing == Facing::up && !walk.unsupported);
+        walk.place.map.events.clear();
+        require(walk.step(Facing::left));
+        walk.update(1000);
+        action.x = 4; action.y = 5;
+        action.pages.front().commands = {{201,0,{-2},{},Route{{3,3,3,0,0,2},{{19,{}}}}}};
+        walk.place.map.events = {action};
+        walk.interact();
+        walk.update(1500);
+        require(walk.player == Point{3,5} && walk.facing == Facing::left && !walk.unsupported);
+        walk.place.map.events.front().x = 3;
+        walk.place.map.events.front().pages.front().commands =
+            {{201,0,{-2},{},Route{{3,3,3,0,0,2},{{8,{}},{19,{}}}}}};
+        walk.interact();
+        walk.update(2000);
+        require(walk.player == Point{3,6} && walk.facing == Facing::down && !walk.unsupported);
+        // An independent event's own direction must still determine its
+        // relative route, irrespective of the player's current direction.
+        Event npc{2,"npc",7,7,{Page{}}};
+        npc.pages.front().direction = 6;
+        npc.pages.front().route.settings = {3,3,3,0,8,2};
+        walk.place.map.events.front().y = 6;
+        walk.place.map.events.front().pages.front().commands =
+            {{201,0,{2},{},Route{{3,3,3,0,0,2},{{19,{}}}}}};
+        walk.place.map.events.push_back(npc);
+        walk.interact();
+        walk.update(2500);
+        require(walk.place.map.events.back().x == 8 && walk.place.map.events.back().y == 7 &&
+                !walk.unsupported && walk.facing == Facing::down);
+        walk.db.system[8].strings = {{"guest.png"}};
+        walk.hero = "leader.png";
+        walk.place.map.events.front().pages.front().commands =
+            {{270,0,{36}}, {201,0,{-3},{},Route{{3,3,3,0,0,2},{{38,{}},{44,{0}},{10,{}}}}}};
+        walk.interact();
+        walk.update(3000);
+        const auto before = walk.routed_follower(0);
+        require(before && before->direction == 6);
+        walk.place.map.events.front().pages.front().commands =
+            {{201,0,{-3},{},Route{{3,3,3,0,0,2},{{19,{}}}}}};
+        walk.interact();
+        walk.update(3500);
+        const auto after = walk.routed_follower(0);
+        require(after && after->half == Point{before->half.x+2,before->half.y} &&
+                after->direction == 6 && walk.facing == Facing::down && !walk.unsupported);
+    }
     // Choice block containing special branch opcode 402 (e.g. Forced-Stop=102)
     // parses all numbered branches cleanly without throwing.
     {
@@ -3085,6 +3234,32 @@ role)"}}
         require(!revisit.unsupported && revisit.message == "back" &&
                 !revisit.erased(0) && revisit.active_page(revisit.place.map.events.front()));
     }
+    {
+        // Common-event self variables can be read and rewritten in another save slot.
+        auto saved = session();
+        script(saved,{{121,0,{15001210,42,0,0}},{122,0,{15001205,0},{"original"}},
+                      {220,0,{0,9}}});
+        require(!saved.unsupported && saved.games_saved == 1);
+        auto edited = session();
+        script(edited,{{221,0,{count,9,15001210,0}}, {221,0,{3000000,9,15001205,0}},
+                       {101,0,{}, {R"(\v[0] \s[0])"}}});
+        require(!edited.unsupported && edited.message == "42 original");
+        auto patched = session();
+        script(patched,{{121,0,{count,15001210,0,4}},{222,0,{0,9,count,1}},
+                        {122,0,{3000001,0},{"patched"}},{222,0,{3000001,9,15001205,0}}});
+        require(!patched.unsupported);
+        auto reread = session();
+        script(reread,{{221,0,{count,9,15001210,0}},{221,0,{3000000,9,15001205,0}},
+                       {101,0,{}, {R"(\v[0] \s[0])"}}});
+        require(!reread.unsupported && reread.message == "0 patched");
+        auto cold = session();
+        script(cold,{{220,0,{1,9}}});
+        require(!cold.unsupported && cold.games_loaded == 1);
+        cold.place.map.events = {event};
+        script(cold,{{121,0,{count,15001210,0,0}},{122,0,{3000000,1,15001205}},
+                     {101,0,{}, {R"(\v[0] \s[0])"}}});
+        require(!cold.unsupported && cold.message == "0 patched");
+    }
     auto loaded = session();
     script(loaded,{{122,0,{3000002,0},{"Save/SaveData05.sav"}},{220,0,{1,3000002}},{999,0}});
     require(!loaded.unsupported && loaded.games_loaded == 1 && !loaded.talking());
@@ -3116,29 +3291,29 @@ role)"}}
     run({{210,0,{500000,0x1000000,count}}, {101,0,{}, {R"(\v[0])"}}});
     require(w.message == "22" && w.player == Point{15,21} && !w.unsupported);
 
-    // Mutable DB out-of-row numeric reads return project defaults; modern writes stay strict.
-    {
+    // CDB allocation on a genuine write, including variable row selectors,
+    // is supported across engine versions. Ver3.19 removed automatic growth
+    // from out-of-range reads, not writes.
+    for (int version : {369, 0}) {
         World dbtest(data, transfer(data,{-1,1,1,1}));
+        dbtest.config.version = version;
         dbtest.place.map.events = {event};
         require(dbtest.db.state.size() > 5);
-        const int oob_row = int(dbtest.db.state[5].numbers.size()) + 2;
+        const size_t initial_rows = dbtest.db.state[5].numbers.size();
+        const int oob_row = int(initial_rows) + 2;
         dbtest.place.map.events.front().pages.front().commands = {
             {121,0,{count,99,0,0}},
             {250,0,{5,oob_row,0,0x1000,count}},
             {101,0,{},{R"(\v[0])"}}
         };
         dbtest.interact();
-        require(!dbtest.unsupported && dbtest.message == "0");
+        require(!dbtest.unsupported && dbtest.message == "0" &&
+                dbtest.db.state[5].numbers.size() == initial_rows);
         dbtest.dismiss();
         dbtest.place.map.events.front().pages.front().commands = {
-            {250,0,{5,oob_row,0,0,7}}
-        };
-        dbtest.interact();
-        require(dbtest.unsupported == 250);
-        dbtest.dismiss();
-        dbtest.config.version = 0; // old Game.dat without explicit version
-        dbtest.place.map.events.front().pages.front().commands = {
-            {250,0,{5,oob_row,0,0,7}},
+            {121,0,{count+1,oob_row,0,0}},
+            {121,0,{count+2,7,0,0}},
+            {250,0,{5,count+1,0,0,count+2}},
             {250,0,{5,oob_row,0,0x1000,count}},
             {101,0,{},{R"(\v[0])"}}
         };
@@ -3146,6 +3321,26 @@ role)"}}
         require(!dbtest.unsupported && dbtest.message == "7" &&
                 dbtest.db.state[5].numbers.size() == size_t(oob_row)+1);
         require(dbtest.db.state[5].numbers[oob_row-1][0] == dbtest.db.state[5].defaults[0]);
+        dbtest.dismiss();
+        dbtest.place.map.events.front().pages.front().commands = {
+            {250,0,{5,10000,0,0,7}}
+        };
+        dbtest.interact();
+        require(dbtest.unsupported == 250 &&
+                dbtest.db.state[5].numbers.size() == size_t(oob_row)+1);
+        dbtest.dismiss();
+        dbtest.place.map.events.front().pages.front().commands = {
+            {250,0,{5,oob_row,999,0,7}}
+        };
+        dbtest.interact();
+        require(dbtest.unsupported == 250 &&
+                dbtest.db.state[5].numbers.size() == size_t(oob_row)+1);
+        dbtest.dismiss();
+        dbtest.place.map.events.front().pages.front().commands = {
+            {250,0,{5,oob_row,0,0x200,7}}
+        };
+        dbtest.interact();
+        require(dbtest.unsupported == 250);
     }
 
     // String ops (122), string conditions (112), bitwise AND & string-to-int (121),

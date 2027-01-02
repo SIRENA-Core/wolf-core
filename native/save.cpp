@@ -112,6 +112,7 @@ bool World::fetch_slot(const std::string& key) try {
         const int address = r.number();
         if (!(address >= 2000000 && address < 3000000) &&
             !(address >= 9000000 && address < 9001000) &&
+            !(address >= 15000000 && address < 16000000 && (address % 100 < 5 || address % 100 > 9)) &&
             !(address >= 1100000000 && address < 1200000000)) return false;
         slot.numbers.emplace(address,r.number());
     }
@@ -119,6 +120,7 @@ bool World::fetch_slot(const std::string& key) try {
         const int address = r.number();
         if (!(address >= 3000000 && address < 3100000) &&
             !(address >= 9900000 && address < 9901000) &&
+            !(address >= 15000000 && address < 16000000 && address % 100 >= 5 && address % 100 <= 9) &&
             !(address >= 1100000000 && address < 1200000000)) return false;
         slot.texts.emplace(address,r.text());
     }
@@ -184,13 +186,14 @@ bool World::read_save_db_cell(const SaveSlot& slot, int address,
         *str_out = it != saved_sys_str.end() ? it->second : std::string{};
         return true;
     }
-    if (address < 1100000000 || address >= 1200000000) return false;
+    const bool is_common = address >= 15000000 && address < 16000000;
+    if (!is_common && (address < 1100000000 || address >= 1200000000)) return false;
     const size_t target_table = size_t(address / 1000000 % 100);
     const size_t target_row = size_t(address / 100 % 10000);
     const size_t target_field = size_t(address % 100);
-    if (target_table >= db.state.size() || target_field >= db.state[target_table].fields.size())
+    if (!is_common && (target_table >= db.state.size() || target_field >= db.state[target_table].fields.size()))
         return false;
-    const int key = db.state[target_table].fields[target_field];
+    const int key = is_common ? 0 : db.state[target_table].fields[target_field];
     const bool is_str = key >= 2000;
     for (auto i = r.count(100000); i; --i) {
         r.text(); r.word();
@@ -203,7 +206,7 @@ bool World::read_save_db_cell(const SaveSlot& slot, int address,
             const size_t n_cols = r.count(10000);
             for (size_t col = 0; col < n_cols; ++col) {
                 const int val = r.number();
-                if (!is_str && t == target_table && row == target_row && col == size_t(key - 1000)) {
+                if (!is_common && !is_str && t == target_table && row == target_row && col == size_t(key - 1000)) {
                     if (num_out) *num_out = val;
                     return true;
                 }
@@ -214,8 +217,32 @@ bool World::read_save_db_cell(const SaveSlot& slot, int address,
             const size_t s_cols = r.count(10000);
             for (size_t col = 0; col < s_cols; ++col) {
                 auto val = r.text();
-                if (is_str && t == target_table && row == target_row && col == size_t(key - 2000)) {
+                if (!is_common && is_str && t == target_table && row == target_row && col == size_t(key - 2000)) {
                     if (str_out) *str_out = std::move(val);
+                    return true;
+                }
+            }
+        }
+    }
+    if (is_common && !r.bytes.empty()) {
+        const uint32_t cid = uint32_t((address - 15000000) / 100);
+        const int index = address % 100;
+        for (auto i = r.count(10000); i; --i) {
+            const uint32_t owner = r.word();
+            for (int k=0; k<100; ++k) {
+                const int value = r.number();
+                if (owner == cid && num_out && k == index) {
+                    *num_out = value;
+                    return true;
+                }
+            }
+        }
+        for (auto i = r.count(10000); i; --i) {
+            const uint32_t owner = r.word();
+            for (int k=5; k<10; ++k) {
+                auto value = r.text();
+                if (owner == cid && str_out && k == index) {
+                    *str_out = std::move(value);
                     return true;
                 }
             }
@@ -380,10 +407,16 @@ bool World::game_save(const Command& cmd) try {
     for (const auto& [address,v] : slot.numbers) {
         if (address == 9000029) { loaded_playtime = v; continue; }
         if (address == 9000030) { loaded_millis = v; continue; }
-        if (address>=9000000) restored.sys[address-9000000] = v;
+        if (address >= 15000000 && address < 16000000)
+            restored.common_values[uint32_t((address - 15000000) / 100)][address % 100] = v;
+        else if (address>=9000000) restored.sys[address-9000000] = v;
         else restored.globals[address] = v;
     }
-    for (const auto& [address,v] : slot.texts) restored.strings[address-3000000] = v;
+    for (const auto& [address,v] : slot.texts) {
+        if (address >= 15000000 && address < 16000000)
+            restored.common_strings[uint32_t((address - 15000000) / 100)][address % 100 - 5] = v;
+        else restored.strings[address-3000000] = v;
+    }
     restored.save_dir = save_dir;
     restored.games_saved = games_saved;
     restored.games_loaded = games_loaded+1;

@@ -392,6 +392,22 @@ bool World::execute(const Command& cmd) {
     try {
         switch (cmd.opcode) {
         case 99: case 103: case 106: case 107: return true; // editor checkpoint, comment, or debug text
+        case 104:
+            if (!cmd.args.empty() || !cmd.texts.empty() || cmd.route) return false;
+            // A separate parallel event may end the displayed choice; the
+            // foreground frame stack is borrowed by the task until the pulse
+            // completes. Do not select a numbered branch or run it in this task.
+            if (in_parallel && foreground_busy && !options.empty()) {
+                sys[20] = int(selection);
+                sys[7] = 0;
+                options.clear();
+                cancel_option.reset();
+                selection = 0;
+                message.clear();
+                message_centered = false;
+                forced_choice_pending = true;
+            }
+            return true;
         case 105:
             if (!cmd.args.empty() || !cmd.texts.empty() || cmd.route) return false;
             // Only parallel events can interrupt a displayed message. Their
@@ -1197,7 +1213,9 @@ bool World::compile_route(const Motion& actor, const Event* event, uint8_t flags
     bool pass = actor.through;
     auto route_rng = rng_state;
     auto at = start_at;
-    int heading = actor.direction;
+    // Ordinary movement updates facing before a forced player route begins.
+    // Other actors and followers retain their own independent direction.
+    int heading = &actor == &motion ? int(facing) : actor.direction;
     auto facing_of = [](int move) {
         static constexpr int values[] = {2, 4, 6, 8, 1, 3, 7, 9};
         return move >= 0 && move < 8 ? values[move] : 2;
@@ -2109,8 +2127,11 @@ bool World::save_variable(const Command& cmd) {
     if (key.empty() || !fetch_slot(key)) return false;
     const int address = a[3] ? value(a[2]) : a[2];
     bool is_db = address >= 1100000000 && address < 1200000000;
+    const bool is_common = address >= 15000000 && address < 16000000;
+    const int common_slot = address % 100;
     bool text = (address >= 3000000 && address < 3100000) ||
-                (address >= 9900000 && address < 9901000);
+                (address >= 9900000 && address < 9901000) ||
+                (is_common && common_slot >= 5 && common_slot <= 9);
     int db_default = 0;
     if (is_db) {
         const size_t table = size_t(address / 1000000 % 100);
@@ -2119,7 +2140,7 @@ bool World::save_variable(const Command& cmd) {
         text = db.state[table].fields[field] >= 2000;
         if (!text && db.state[table].defaults.size() == db.state[table].fields.size())
             db_default = db.state[table].defaults[field];
-    } else if (!text && !(address >= 2000000 && address < 3000000) &&
+    } else if (!text && !is_common && !(address >= 2000000 && address < 3000000) &&
                !(address >= 9000000 && address < 9001000)) {
         return false;
     }
@@ -2131,7 +2152,7 @@ bool World::save_variable(const Command& cmd) {
             if (!dest) return false;
             if (exists && found->second.texts.contains(address)) {
                 *dest = found->second.texts.at(address);
-            } else if (exists && (is_db || address >= 9900000)) {
+            } else if (exists && (is_db || is_common || address >= 9900000)) {
                 std::string val;
                 *dest = read_save_db_cell(found->second, address, nullptr, &val) ? std::move(val) : std::string{};
             } else {
@@ -2143,7 +2164,7 @@ bool World::save_variable(const Command& cmd) {
             if (address == 9000024) *dest = exists;
             else if (exists && found->second.numbers.contains(address)) {
                 *dest = found->second.numbers.at(address);
-            } else if (exists && is_db) {
+            } else if (exists && (is_db || is_common)) {
                 int val = db_default;
                 *dest = read_save_db_cell(found->second, address, &val, nullptr) ? val : db_default;
             } else {
@@ -2231,6 +2252,16 @@ void World::parallel_frame(std::vector<ScriptIssue>& issues, unsigned& budget) {
             task.stack.push_back({page->commands,0,0});
         }
         run_parallel(task,event.id,issues,budget);
+    }
+    if (forced_choice_pending) {
+        forced_choice_pending = false;
+        if (!unsupported && !stopped() && !frames.empty()) {
+            const int indent = frames.back().indent + 1;
+            if (forced_choice && !forced_choice->commands.empty())
+                frames.push_back({std::move(forced_choice->commands), 0, indent});
+            forced_choice.reset();
+            run_commands(budget);
+        } else forced_choice.reset();
     }
     if (pending_transfer) {
         const auto target = *pending_transfer;
@@ -3283,10 +3314,10 @@ bool World::database(const Command& cmd) {
             auto* dest = variable(value_address);
             return dest && assign(*dest, t->defaults[col], op);
         }
-        // Old projects use dynamically growing CDB scratch tables in menus.
-        // Allocate only valid legacy rows on an actual write, with project
-        // numeric defaults and empty string fields; fixed DBs stay read-only.
-        if (read || fixed || config.version >= 319 || row > 9999 ||
+        // CDB scratch tables can grow on a real write in modern and old
+        // projects. Ver3.19 changed growth on reads, not on writes.
+        // Keep valid row/schema bounds; fixed DBs remain read-only.
+        if (read || fixed || row > 9999 ||
             t->defaults.size() != t->fields.size()) return false;
         size_t numeric_count = 0, string_count = 0;
         for (auto field : t->fields) {

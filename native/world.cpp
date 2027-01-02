@@ -697,6 +697,8 @@ void World::dismiss() {
     message.clear();
     message_centered = false;
     options.clear();
+    forced_choice.reset();
+    forced_choice_pending = false;
     selection = 0;
     unsupported = 0;
     route_issue.reset();
@@ -761,6 +763,7 @@ void World::resume() {
         frames.push_back({std::move(options.at(selection).commands), 0, indent});
         options.clear();
         cancel_option.reset();
+        forced_choice.reset();
         selection = 0;
     }
     unsigned budget = 500000;
@@ -1008,9 +1011,10 @@ void World::run_commands(unsigned& budget, Parallel* task) {
         --budget;
         if (cmd.opcode == 102) {
             cancel_mode = cmd.args.empty() ? 1 : ((cmd.args[0] >> 4) & 15);
-            Choice cancel_branch;
-            options = read_choices(frame.program, frame.pc, &cancel_branch);
+            Choice cancel_branch, forced_branch;
+            options = read_choices(frame.program, frame.pc, &cancel_branch, &forced_branch);
             cancel_option = std::move(cancel_branch);
+            forced_choice = std::move(forced_branch);
             selection = size_t(std::clamp(sys[7], 0, int(options.size()) - 1));
             try {
                 begin_choices();
@@ -1018,6 +1022,7 @@ void World::run_commands(unsigned& budget, Parallel* task) {
             } catch (const std::invalid_argument&) {
                 options.clear();
                 cancel_option.reset();
+                forced_choice.reset();
                 unsupported = cmd.opcode;
             }
             return;
@@ -1176,6 +1181,7 @@ void World::cancel_choice() {
         if (cancel_option && !cancel_option->commands.empty())
             frames.push_back({std::move(cancel_option->commands), 0, indent});
         cancel_option.reset();
+        forced_choice.reset();
         options.clear();
         selection = 0;
         resume();
@@ -1184,6 +1190,7 @@ void World::cancel_choice() {
     if (cancel_mode >= 2 && size_t(cancel_mode - 2) < options.size()) {
         selection = size_t(cancel_mode - 2);
         cancel_option.reset();
+        forced_choice.reset();
         interact();
     }
 }
@@ -1251,6 +1258,7 @@ void World::interact() {
     // An explicit action on the exact facing tile has priority over an
     // overlapping action underfoot. A range-only or extended half-cell
     // match retains the legacy fallback order, so floor actions still work.
+    const auto* here = action_at(player,false,false);
     if (auto direct = action_at(target,true,false,true)) {
         // Fixed-position scenes can intentionally put the player on a
         // blocked tile. An exact foreground action on another blocked tile
@@ -1260,8 +1268,21 @@ void World::interact() {
             (solid_actor(*direct, *dp) ||
              (!can_stand(player,false) && !can_stand(target,false))))
             return trigger(*direct);
+        // A wall-mounted invisible action can be inside a large walkable
+        // inspection zone. Facing its exact anchor must select the wall
+        // action instead of only the zone's non-anchor range match.
+        if (here && !can_stand(target,false)) {
+            const auto* hp = active_page(*here);
+            const auto* dp = active_page(*direct);
+            const Point player_half{2*player.x+motion.remainder.x,
+                                    2*player.y+motion.remainder.y};
+            if (hp && dp && !dp->range_x && !dp->range_y &&
+                (hp->range_x || hp->range_y) &&
+                event_pose(*here,hp).half != player_half)
+                return trigger(*direct);
+        }
     }
-    if (auto here = action_at(player,false,false)) return trigger(*here);
+    if (here) return trigger(*here);
     auto e = action_at(target,true,false);
     if (!e && inside(place.map, target)) {
         const auto& m = place.map;

@@ -187,7 +187,7 @@ struct Choice {
     int color = -1;
 };
 std::vector<Choice> read_choices(const std::vector<Command>& commands, size_t& index,
-                                 Choice* cancel_out = nullptr);
+                                 Choice* cancel_out = nullptr, Choice* forced_out = nullptr);
 // One axis of a stretched 3x3 window skin. Preserve the two corners
 // even when the center has zero width.
 struct WindowAxis {
