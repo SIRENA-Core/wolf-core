@@ -1323,9 +1323,14 @@ role)"}}
     require(w.message == "returned" && !w.unsupported);
     w.interact();
     require(!w.talking());
-    w.db.common.front().program = {{171, 0}};
-    run({{179, 0, {1}}, {210, 1, {500000, 0}}, {498, 0}});
-    require(w.unsupported == 171); // cannot break the caller's loop
+    // A break in a common event without its own loop cannot escape the caller.
+    w.db.common.front().program = {{171, 0}, {121,0,{2000001,1,0,256}}};
+    run({{121,0,{2000001,0,0,0}}, {179,0,{2}}, {210,1,{500000,0}},
+         {121,1,{2000001,10,0,256}}, {498,0}, {101,0,{}, {R"(\v[1])"}}});
+    require(!w.unsupported && w.message == "22");
+    w.interact();
+    run({{171,0,{1}}});
+    require(w.unsupported == 171);
     // A nested call must not overwrite its caller's text slots.
     w.db.common.front().program = {
         {122, 0, {1600005, 0}, {"outer"}},

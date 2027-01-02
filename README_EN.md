@@ -95,6 +95,7 @@ uv run --frozen python -m unittest discover -s tests -v
 ## Compatibility Scope & Notice
 
 - **Verified Scope**: Tested across the official 3.739 loose sample and a broad set of WOLF 2.x / 3.x projects (DX v3–v5, v8 archives and loose directories) covering title flows, map traversal, 8-direction movement & collision, dialogue layout, common/parallel events, basic combat, and save/load flows. Visual, audio, and script fidelity vary across engine versions and custom event systems.
+- A break command (171) without arguments exits the innermost loop in the current event. Outside a loop, execution continues with the next command and any loop in the caller stays active.
 - **Saves**: `wolf-preview` stores experimental `.wcs` saves under the SDL user data directory (`saves/`). Full bidirectional compatibility with original `.sav` progress files is still in progress. Headless tests use in-memory slots.
 - **No Copyrighted Assets**: This repository contains **zero copyrighted game data, fonts, or commercial assets**. Bring your own legally obtained game directories and test in isolated copies to keep original data intact.
 
