@@ -4746,6 +4746,160 @@ role)"}}
         require(!sc.walking());
     }
 
+    // Split multi-.wolf sub-archives (Data/<Folder>.wolf) mount into an isolated cache
+    // without modifying the source game directory, while preserving sibling loose files
+    // and giving loose files precedence over matching archive entries.
+    {
+        require(!has_wolf_subpacks(root / "Data"));
+        auto make_dx3_key = []() {
+            constexpr std::array<uint8_t, 12> src = {
+                0x0f, 0x53, 0xe1, 0x3e, 0x04, 0x37, 0x12, 0x17, 0x60, 0x0f, 0x53, 0xe1};
+            auto ror = [](uint8_t v, unsigned bits) -> uint8_t {
+                return uint8_t((v >> bits) | (v << (8 - bits)));
+            };
+            auto k = src;
+            k[0] = uint8_t(~k[0]);
+            k[1] = uint8_t((k[1] >> 4) | (k[1] << 4));
+            k[2] ^= 0x8a;
+            k[3] = uint8_t(~ror(k[3], 4));
+            k[4] = uint8_t(~k[4]);
+            k[5] ^= 0xac;
+            k[6] = uint8_t(~k[6]);
+            k[7] = uint8_t(~ror(k[7], 3));
+            k[8] = ror(k[8], 5);
+            k[9] ^= 0x7f;
+            k[10] = uint8_t(ror(k[10], 4) ^ 0xd6);
+            k[11] ^= 0xcc;
+            return k;
+        };
+        auto put_u16 = [](std::vector<uint8_t>& buf, uint16_t val) {
+            buf.push_back(uint8_t(val & 0xffu));
+            buf.push_back(uint8_t((val >> 8) & 0xffu));
+        };
+        auto put_u32 = [](std::vector<uint8_t>& buf, uint32_t val) {
+            for (int shift = 0; shift < 32; shift += 8)
+                buf.push_back(uint8_t((val >> shift) & 0xffu));
+        };
+        auto write_dx3_wolf = [&](const fs::path& dst,
+                                  const std::vector<std::pair<std::string, std::string>>& items) {
+            std::vector<uint8_t> data_blob;
+            std::vector<uint8_t> name_table;
+            std::vector<uint8_t> file_table;
+            // Ensure file_table_start >= 4 even when items is empty.
+            if (items.empty()) name_table.assign(4, 0);
+            for (const auto& [name, content] : items) {
+                const uint32_t name_off = uint32_t(name_table.size());
+                const uint16_t packs = uint16_t((name.size() + 1 + 3) / 4);
+                const size_t padded = size_t(packs) * 4;
+                put_u16(name_table, packs);
+                put_u16(name_table, 0);
+                // Uppercase copy followed by original name.
+                for (size_t i = 0; i < padded; ++i) {
+                    char ch = i < name.size() ? name[i] : '\0';
+                    if (ch >= 'a' && ch <= 'z') ch = char(ch - 'a' + 'A');
+                    name_table.push_back(uint8_t(ch));
+                }
+                for (size_t i = 0; i < padded; ++i)
+                    name_table.push_back(uint8_t(i < name.size() ? name[i] : '\0'));
+
+                const uint32_t data_off = uint32_t(data_blob.size());
+                data_blob.insert(data_blob.end(), content.begin(), content.end());
+
+                put_u32(file_table, name_off);
+                put_u32(file_table, 0u); // regular file
+                for (int z = 0; z < 6; ++z) put_u32(file_table, 0u); // timestamps
+                put_u32(file_table, data_off);
+                put_u32(file_table, uint32_t(content.size()));
+                put_u32(file_table, 0xffffffffu); // uncompressed
+            }
+            std::vector<uint8_t> dir_table;
+            put_u32(dir_table, 0xffffffffu);
+            put_u32(dir_table, 0xffffffffu);
+            put_u32(dir_table, uint32_t(items.size()));
+            put_u32(dir_table, 0u);
+
+            const uint32_t data_start = 24u;
+            const uint32_t name_start = data_start + uint32_t(data_blob.size());
+            const uint32_t file_start = uint32_t(name_table.size());
+            const uint32_t dir_start = file_start + uint32_t(file_table.size());
+            const uint32_t table_size = dir_start + uint32_t(dir_table.size());
+
+            std::vector<uint8_t> raw;
+            raw.push_back('D');
+            raw.push_back('X');
+            put_u16(raw, 3u);
+            put_u32(raw, table_size);
+            put_u32(raw, data_start);
+            put_u32(raw, name_start);
+            put_u32(raw, file_start);
+            put_u32(raw, dir_start);
+            raw.insert(raw.end(), data_blob.begin(), data_blob.end());
+            raw.insert(raw.end(), name_table.begin(), name_table.end());
+            raw.insert(raw.end(), file_table.begin(), file_table.end());
+            raw.insert(raw.end(), dir_table.begin(), dir_table.end());
+
+            const auto dx_key = make_dx3_key();
+            for (size_t i = 0; i < raw.size(); ++i) raw[i] ^= dx_key[i % dx_key.size()];
+            fs::create_directories(dst.parent_path());
+            std::ofstream out(dst, std::ios::binary | std::ios::trunc);
+            out.write(reinterpret_cast<const char*>(raw.data()), std::streamsize(raw.size()));
+            require(bool(out));
+        };
+        auto read_str = [](const fs::path& p) {
+            std::ifstream in(p, std::ios::binary);
+            require(bool(in));
+            return std::string(std::istreambuf_iterator<char>(in), {});
+        };
+
+        auto mp_root = fs::temp_directory_path() /
+            ("wolf-multipack-test-" + std::to_string(std::random_device{}()));
+        require(fs::create_directories(mp_root / "Data"));
+        try {
+            const std::string game_dat_bytes("\0W\0\0\0\0\0\0\0\x01", 10);
+            write_dx3_wolf(mp_root / "Data" / "BasicData.wolf", {
+                {"Game.dat", game_dat_bytes},
+                {"override.txt", "from_pack"},
+            });
+            write_dx3_wolf(mp_root / "Data" / "MapData.wolf", {
+                {"Map000.mps", "MAP_BYTES"},
+            });
+            write_dx3_wolf(mp_root / "Data" / "EmptyPack.wolf", {});
+            {
+                std::ofstream out(mp_root / "Data" / "custom_font.ttf", std::ios::binary);
+                out << "FONT_BYTES";
+                require(bool(out));
+            }
+            fs::create_directories(mp_root / "Data" / "BasicData");
+            {
+                std::ofstream out(mp_root / "Data" / "BasicData" / "override.txt", std::ios::binary);
+                out << "from_loose";
+                require(bool(out));
+            }
+            require(has_wolf_subpacks(mp_root / "Data"));
+
+            fs::path cached_data;
+            {
+                DesktopData mp_assets(mp_root);
+                cached_data = mp_assets.path();
+                require(cached_data != mp_root / "Data");
+                require(read_str(cached_data / "BasicData" / "Game.dat") == game_dat_bytes);
+                require(read_str(cached_data / "BasicData" / "override.txt") == "from_loose");
+                require(read_str(cached_data / "MapData" / "Map000.mps") == "MAP_BYTES");
+                require(fs::is_directory(cached_data / "EmptyPack"));
+                require(read_str(cached_data / "custom_font.ttf") == "FONT_BYTES");
+                // Source game directory must remain untouched.
+                require(!fs::exists(mp_root / "Data" / "MapData"));
+                require(!fs::exists(mp_root / "Data" / "EmptyPack"));
+            }
+            require(!fs::exists(cached_data));
+            fs::remove_all(archive_io_path(mp_root));
+        } catch (...) {
+            std::error_code ec;
+            fs::remove_all(archive_io_path(mp_root), ec);
+            throw;
+        }
+    }
+
 }
 int run_save_cli(const std::string& mode, const fs::path& game, const fs::path& save_dir) {
     const fs::path data = game / "Data";

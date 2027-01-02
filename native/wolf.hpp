@@ -71,6 +71,13 @@ private:
     int version = 0;
 };
 
+// Return true if data_dir contains any split .wolf sub-archives (e.g. Data/BasicData.wolf).
+bool has_wolf_subpacks(const fs::path& data_dir);
+
+// Extract split .wolf sub-archives and sibling loose files from data_dir into a private
+// output directory without modifying data_dir. Loose files override matching archive entries.
+void extract_wolf_data_dir(const fs::path& data_dir, const fs::path& output);
+
 struct Step {
     uint8_t code;
     Args args;

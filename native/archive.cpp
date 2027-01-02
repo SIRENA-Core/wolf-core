@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <fstream>
 #include <iomanip>
 #include <limits>
@@ -613,6 +614,22 @@ fs::path safe_output_path(const fs::path& root, std::string_view relative_name) 
         throw std::runtime_error("unsafe WOLF archive output path");
     return root / relative;
 }
+
+bool is_wolf_archive_file(const fs::path& path) {
+    auto ext = utf8(path.extension());
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    return ext == ".wolf";
+}
+
+bool is_safe_relative_path(const fs::path& relative) {
+    if (relative.empty() || relative.has_root_path()) return false;
+    for (const auto& part : relative) {
+        if (part.empty() || part == "." || part == "..") return false;
+    }
+    return true;
+}
 } // namespace
 
 std::string decode_cp932(std::span<const uint8_t> bytes) {
@@ -867,6 +884,81 @@ void WolfArchive::extract_to(const fs::path& output) const {
             file.write(reinterpret_cast<const char*>(data.data()),
                        static_cast<std::streamsize>(data.size()));
         if (!file) throw std::runtime_error("cannot write extracted WOLF file: " + entry.path);
+    }
+}
+
+bool has_wolf_subpacks(const fs::path& data_dir) {
+    std::error_code ec;
+    const auto root = archive_io_path(data_dir);
+    if (!fs::is_directory(root, ec)) return false;
+    fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec);
+    const fs::recursive_directory_iterator end;
+    while (!ec && it != end) {
+        const auto& entry = *it;
+        std::error_code entry_ec;
+        if (!entry.is_symlink(entry_ec) && entry.is_regular_file(entry_ec) &&
+            is_wolf_archive_file(entry.path())) {
+            return true;
+        }
+        it.increment(ec);
+    }
+    return false;
+}
+
+void extract_wolf_data_dir(const fs::path& data_dir, const fs::path& output) {
+    const auto src_root = archive_io_path(data_dir);
+    if (!fs::is_directory(src_root))
+        throw std::runtime_error("WOLF data directory does not exist: " + utf8(data_dir));
+
+    std::vector<fs::path> archives;
+    std::vector<fs::path> loose_files;
+    std::vector<fs::path> loose_dirs;
+
+    std::error_code ec;
+    fs::recursive_directory_iterator it(src_root, fs::directory_options::skip_permission_denied, ec);
+    const fs::recursive_directory_iterator end;
+    while (!ec && it != end) {
+        const auto& entry = *it;
+        std::error_code entry_ec;
+        if (entry.is_symlink(entry_ec)) {
+            it.disable_recursion_pending();
+            it.increment(ec);
+            continue;
+        }
+        const auto rel = fs::relative(entry.path(), src_root, entry_ec);
+        if (entry_ec || !is_safe_relative_path(rel))
+            throw std::runtime_error("unsafe relative path in WOLF data directory");
+        if (entry.is_directory(entry_ec)) {
+            loose_dirs.push_back(rel);
+        } else if (entry.is_regular_file(entry_ec)) {
+            if (is_wolf_archive_file(rel)) archives.push_back(rel);
+            else loose_files.push_back(rel);
+        }
+        it.increment(ec);
+    }
+    if (ec)
+        throw std::runtime_error("failed to scan WOLF data directory: " + utf8(data_dir));
+
+    std::sort(loose_dirs.begin(), loose_dirs.end());
+    std::sort(archives.begin(), archives.end());
+    std::sort(loose_files.begin(), loose_files.end());
+
+    fs::create_directories(archive_io_path(output));
+    for (const auto& rel : loose_dirs) {
+        fs::create_directories(archive_io_path(output / rel));
+    }
+    for (const auto& rel : archives) {
+        const auto stem = rel.stem();
+        if (stem.empty() || stem == "." || stem == "..")
+            throw std::runtime_error("invalid WOLF sub-archive name: " + utf8(rel));
+        const auto target_dir = output / rel.parent_path() / stem;
+        const auto archive = WolfArchive::open(src_root / rel);
+        archive.extract_to(target_dir);
+    }
+    for (const auto& rel : loose_files) {
+        const auto dst = archive_io_path(output / rel);
+        fs::create_directories(dst.parent_path());
+        fs::copy_file(src_root / rel, dst, fs::copy_options::overwrite_existing);
     }
 }
 } // namespace wolf

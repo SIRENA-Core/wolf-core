@@ -28,10 +28,7 @@ class DesktopData {
         try { fs::remove_all(archive_io_path(scratch), ec); } catch (...) {}
     }
     void open(const fs::path& game) {
-        directory = game / "Data";
-        if (!fs::is_directory(directory / "BasicData")) {
-            const auto input = fs::is_regular_file(game) ? game : game / "Data.wolf";
-            const auto archive = WolfArchive::open(input);
+        auto reserve_scratch = [&]() {
             const auto root = fs::canonical(fs::temp_directory_path());
             std::random_device random;
             auto candidate = root / ("wolf-session-" + std::to_string(random()) + "-" +
@@ -40,6 +37,18 @@ class DesktopData {
                 throw std::runtime_error("Cannot reserve private WOLF cache");
             scratch = std::move(candidate);
             directory = scratch / "Data";
+        };
+        directory = game / "Data";
+        if (fs::is_regular_file(game)) {
+            const auto archive = WolfArchive::open(game);
+            reserve_scratch();
+            archive.extract_to(directory);
+        } else if (fs::is_directory(directory) && has_wolf_subpacks(directory)) {
+            reserve_scratch();
+            extract_wolf_data_dir(game / "Data", directory);
+        } else if (!fs::is_directory(directory / "BasicData")) {
+            const auto archive = WolfArchive::open(game / "Data.wolf");
+            reserve_scratch();
             archive.extract_to(directory);
         }
         const auto game_dat = directory / "BasicData" / "Game.dat";
