@@ -5201,6 +5201,49 @@ role)"}}
         require(mt.choices[0].label == "Start" && mt.choices[1].label == "Quit");
     }
 
+    // Command 260 (Download): offline-safe handling and Sys48 initial state.
+    {
+        Event dl{90, "dl", 0, 0, {Page{}}};
+        dl.pages.front().trigger = 1;
+        dl.pages.front().commands = {
+            // Before any download, Sys48 starts at 1 (idle), not 0 (busy).
+            {121, 0, {2000010, 9000048, 0, 0}},
+            // Pre-populate \s[2] and \s[3] to confirm command 260 clears them.
+            {122, 0, {3000002, 0}, {"stale-v2"}},
+            {122, 0, {3000003, 0}, {"stale-v3"}},
+            // Startup-phase command 260 (v2 string target) must succeed offline.
+            {260, 0, {1, 3000002}, {"https://example.invalid/Campaign.txt", "Data/"}},
+            {121, 0, {2000011, 9000048, 0, 0}},
+            {121, 0, {2000012, 9000043, 0, 0}},
+            {121, 0, {2000013, 9000044, 0, 0}},
+            {102, 0, {2}, {"ok", "bad"}},
+            {401, 0, {2}},
+            // v2 file-target forms (dest = -1 and dest = 0)
+            {260, 1, {1, -1}, {"https://example.invalid/a.dat", "Save/tmp.dat"}},
+            {260, 1, {0, 0}, {"https://example.invalid/b.dat", "Data/_Net/"}},
+            // v3 3-arg / 3-text form targeting \s[3]
+            {260, 1, {3, 3000003, 290}, {"https://example.invalid/post", "k=v", ""}},
+            {101, 1, {}, {R"([\s[2]][\s[3]][\sys[48]][\sysS[22]])"}},
+            {401, 0, {3}},
+            // Malformed command 260 (missing args) must still pause as unsupported.
+            {260, 1, {1}, {"https://example.invalid/bad"}},
+            {499, 0}
+        };
+        const auto dt = World::title_event(dl, system);
+        require(dt.continuation != nullptr);
+        require(dt.continuation->global_number(10) == 1);
+        require(dt.continuation->global_number(11) == -1);
+        require(dt.continuation->global_number(12) == 0);
+        require(dt.continuation->global_number(13) == -1);
+
+        auto ok_world = World::choose_title(dt, 0);
+        require(!ok_world.unsupported);
+        require(ok_world.message == "[][][-1][<<NoData>>]");
+
+        auto bad_world = World::choose_title(dt, 1);
+        require(bad_world.unsupported == 260);
+    }
+
 }
 int run_save_cli(const std::string& mode, const fs::path& game, const fs::path& save_dir) {
     const fs::path data = game / "Data";

@@ -203,7 +203,7 @@ private:
     // The title map is queryable before the first playable transfer.
     bool title_scene = false;
     bool parallel_title = false;
-    std::map<int, int> sys{{1,-1},{2,-1},{3,-1},{4,-1},{5,-1},{6,-1},{14,1},{20,-1},{31,60},{61,-1},{65,255},
+    std::map<int, int> sys{{1,-1},{2,-1},{3,-1},{4,-1},{5,-1},{6,-1},{14,1},{20,-1},{31,60},{48,1},{61,-1},{65,255},
                            {95,100},{96,100},{97,100},{98,100}};
     struct Call {
         uint32_t id = 0;
@@ -456,6 +456,7 @@ private:
     bool calculate(const Command& cmd);
     bool database(const Command& cmd);
     bool csv_io(const Command& cmd);
+    bool download(const Command& cmd);
     int tile_number(int raw);
     bool change_tile_flags(const Command& cmd);
     bool overwrite_tiles(const Command& cmd);

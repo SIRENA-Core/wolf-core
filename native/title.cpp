@@ -801,7 +801,7 @@ Title World::evaluate_title_loop(const Event* event, const Page* page,
         case 99: case 103: case 106: case 107: break;
         case 105: case 111: case 112: case 121: case 122: case 124: case 126:
         case 170: case 171: case 172: case 176: case 179: case 210: case 212: case 213:
-        case 221: case 222: case 250: case 251: case 300: case 498: case 499: {
+        case 221: case 222: case 250: case 251: case 260: case 300: case 498: case 499: {
             const auto code = cmd.opcode;
             if (!execute(cmd)) {
                 std::string detail = "Unsupported startup expression " + std::to_string(code) + " args";

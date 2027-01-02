@@ -503,6 +503,7 @@ bool World::execute(const Command& cmd) {
         case 242: return overwrite_tiles(cmd);
         case 250: return database(cmd);
         case 251: return csv_io(cmd);
+        case 260: return download(cmd);
         case 270: return formation(cmd);
         case 280: case 290: return effect(cmd);
         default: return false;
@@ -3462,6 +3463,32 @@ bool World::csv_io(const Command& cmd) {
     if (a.size() >= 5) {
         if (auto* dst = variable(a[4])) *dst = 1;
     }
+    return true;
+}
+
+bool World::download(const Command& cmd) {
+    // WOLF command 260 (Download):
+    // v2: args = [flags, dest_str_var], texts = [url, save_path]
+    // v3: args = [flags, dest_str_var, extra], texts = [url, post_data, save_path]
+    // Offline execution never performs network I/O: clear any destination
+    // string variable and report failure via WOLF's network system variables
+    // (Sys43..Sys48, SysS22) so events take their built-in offline path.
+    if (cmd.args.size() < 2 || cmd.args.size() > 3 ||
+        cmd.texts.size() < 2 || cmd.texts.size() > 3)
+        return false;
+    const int dest_addr = cmd.args[1];
+    if (dest_addr > 0) {
+        auto* dest = string_variable(dest_addr);
+        if (!dest) return false;
+        dest->clear();
+    }
+    sys[43] = 0;
+    sys[44] = -1;
+    sys[45] = 0;
+    sys[46] = 0;
+    sys[47] = 0;
+    sys[48] = -1;
+    system_strings[22] = "<<NoData>>";
     return true;
 }
 
