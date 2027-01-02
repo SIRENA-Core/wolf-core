@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <bit>
 #include <fstream>
+#include <limits>
 #include <random>
 #include <stdexcept>
 #include <utility>
@@ -550,5 +551,324 @@ std::vector<uint8_t> encode_native_save(const NativeSaveEnvelope& env) {
     const size_t b = 80 + size_t(bytes[14]) % 40;
     for (size_t i = 0; i < 20; ++i) std::swap(bytes[a + i], bytes[b + i]);
     return bytes;
+}
+
+namespace {
+constexpr uint32_t native_snapshot_magic = 0x31534E57u; // "WNS1"
+constexpr uint32_t native_snapshot_schema = 1u;
+constexpr uint32_t native_snapshot_flag_mask = 0x0Fu;
+constexpr size_t native_snapshot_max_pad = 1024;
+constexpr size_t native_snapshot_max_graphic = 4096;
+constexpr size_t native_snapshot_max_text = 1u << 20;
+
+void validate_native_save_snapshot(const NativeSaveSnapshot& s) {
+    if (s.map_id < 0 || s.map_id > 99999)
+        throw std::runtime_error("Native save snapshot map_id out of range");
+    if (s.hero_half_x < 0 || s.hero_half_x > 20000 || s.hero_half_y < 0 || s.hero_half_y > 20000)
+        throw std::runtime_error("Native save snapshot hero coordinates out of range");
+    if (s.facing != 2 && s.facing != 4 && s.facing != 6 && s.facing != 8)
+        throw std::runtime_error("Native save snapshot facing out of range");
+    if (s.playtime_seconds < 0)
+        throw std::runtime_error("Native save snapshot playtime_seconds negative");
+    if (s.playtime_millis < 0 || s.playtime_millis > 999)
+        throw std::runtime_error("Native save snapshot playtime_millis out of range");
+    if (s.hero_graphic.size() > native_snapshot_max_graphic)
+        throw std::runtime_error("Native save snapshot hero_graphic too long");
+    if (s.followers.size() > 16)
+        throw std::runtime_error("Native save snapshot follower count exceeds limit");
+    for (const auto& f : s.followers) {
+        if (f.size() > native_snapshot_max_graphic)
+            throw std::runtime_error("Native save snapshot follower graphic too long");
+    }
+    for (int channel : s.screen_tone) {
+        if (channel < 0 || channel > 200)
+            throw std::runtime_error("Native save snapshot screen_tone out of range");
+    }
+    if (s.motion_opacity < 0 || s.motion_opacity > 255)
+        throw std::runtime_error("Native save snapshot motion_opacity out of range");
+    if (s.motion_speed < 0 || s.motion_speed > 6)
+        throw std::runtime_error("Native save snapshot motion_speed out of range");
+    if (s.globals.size() > 200000)
+        throw std::runtime_error("Native save snapshot globals count exceeds limit");
+    for (const auto& [addr, val] : s.globals) {
+        (void)val;
+        if (addr < 2000000 || addr >= 3000000)
+            throw std::runtime_error("Native save snapshot global address out of range");
+    }
+    if (s.strings.size() > 100000)
+        throw std::runtime_error("Native save snapshot strings count exceeds limit");
+    for (const auto& [addr, text] : s.strings) {
+        if (addr < 3000000 || addr >= 3100000)
+            throw std::runtime_error("Native save snapshot string address out of range");
+        if (text.size() > native_snapshot_max_text)
+            throw std::runtime_error("Native save snapshot string value too long");
+    }
+    if (s.system_vars.size() > 1000)
+        throw std::runtime_error("Native save snapshot system_vars count exceeds limit");
+    for (const auto& [id, val] : s.system_vars) {
+        (void)val;
+        if (id < 0 || id >= 1000)
+            throw std::runtime_error("Native save snapshot system variable id out of range");
+    }
+    if (s.system_strings.size() > 1000)
+        throw std::runtime_error("Native save snapshot system_strings count exceeds limit");
+    for (const auto& [id, text] : s.system_strings) {
+        if (id < 0 || id >= 1000)
+            throw std::runtime_error("Native save snapshot system string id out of range");
+        if (text.size() > native_snapshot_max_text)
+            throw std::runtime_error("Native save snapshot system string value too long");
+    }
+}
+} // namespace
+
+std::vector<uint8_t> encode_native_save_snapshot(const NativeSaveSnapshot& snapshot) {
+    validate_native_save_snapshot(snapshot);
+    Writer out;
+    out.word(native_snapshot_magic);
+    out.word(native_snapshot_schema);
+    out.word(0); // checksum placeholder at byte offset 8..11
+    out.word(std::bit_cast<uint32_t>(snapshot.map_id));
+    out.word(std::bit_cast<uint32_t>(snapshot.hero_half_x));
+    out.word(std::bit_cast<uint32_t>(snapshot.hero_half_y));
+    out.word(std::bit_cast<uint32_t>(snapshot.facing));
+    out.word(std::bit_cast<uint32_t>(snapshot.playtime_seconds));
+    out.word(std::bit_cast<uint32_t>(snapshot.playtime_millis));
+    out.text(snapshot.hero_graphic);
+    out.size(snapshot.followers.size());
+    for (const auto& f : snapshot.followers) out.text(f);
+    const uint32_t flags = (snapshot.party_hidden ? 1u : 0u) |
+                           (snapshot.motion_through ? 2u : 0u) |
+                           (snapshot.motion_fixed ? 4u : 0u) |
+                           (snapshot.motion_above ? 8u : 0u);
+    out.word(flags);
+    out.word(uint32_t(snapshot.motion_opacity));
+    out.word(uint32_t(snapshot.motion_speed));
+    for (int channel : snapshot.screen_tone) out.word(uint32_t(channel));
+    out.size(snapshot.globals.size());
+    for (const auto& [addr, val] : snapshot.globals) {
+        out.word(std::bit_cast<uint32_t>(addr));
+        out.word(std::bit_cast<uint32_t>(val));
+    }
+    out.size(snapshot.strings.size());
+    for (const auto& [addr, text] : snapshot.strings) {
+        out.word(std::bit_cast<uint32_t>(addr));
+        out.text(text);
+    }
+    out.size(snapshot.system_vars.size());
+    for (const auto& [id, val] : snapshot.system_vars) {
+        out.word(std::bit_cast<uint32_t>(id));
+        out.word(std::bit_cast<uint32_t>(val));
+    }
+    out.size(snapshot.system_strings.size());
+    for (const auto& [id, text] : snapshot.system_strings) {
+        out.word(std::bit_cast<uint32_t>(id));
+        out.text(text);
+    }
+    // Small snapshots compress tightly under LZ4 and may fall below the 139-byte
+    // minimum required by the Format 3 envelope swap. Append a deterministic
+    // incompressible pad block when the body is small.
+    const size_t pad_len = out.bytes.size() < 256 ? 128 : 0;
+    out.size(pad_len);
+    if (pad_len > 0) {
+        uint32_t state = checksum(std::span<const uint8_t>(out.bytes).subspan(12)) ^ 0x9E3779B9u;
+        if (state == 0) state = 0xA5A55A5Au;
+        for (size_t i = 0; i < pad_len; ++i) {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            out.bytes.push_back(uint8_t(state & 0xffu));
+        }
+    }
+    const uint32_t sum = checksum(std::span<const uint8_t>(out.bytes).subspan(12));
+    for (int i = 0; i < 4; ++i) out.bytes[8 + size_t(i)] = uint8_t((sum >> (8 * i)) & 0xffu);
+    return out.bytes;
+}
+
+NativeSaveSnapshot decode_native_save_snapshot(std::span<const uint8_t> snapshot) {
+    if (snapshot.size() < 12 || snapshot.size() > max_bytes)
+        throw std::runtime_error("Native save snapshot size outside bounds");
+    Reader r{snapshot};
+    if (r.word() != native_snapshot_magic)
+        throw std::runtime_error("Unrecognized native save snapshot magic");
+    if (r.word() != native_snapshot_schema)
+        throw std::runtime_error("Unsupported native save snapshot schema version");
+    const uint32_t expected_sum = r.word();
+    if (expected_sum != checksum(r.bytes))
+        throw std::runtime_error("Native save snapshot checksum mismatch");
+    NativeSaveSnapshot out;
+    out.map_id = r.number();
+    out.hero_half_x = r.number();
+    out.hero_half_y = r.number();
+    out.facing = r.number();
+    out.playtime_seconds = r.number();
+    out.playtime_millis = r.number();
+    out.hero_graphic = r.text();
+    const auto follower_count = r.count(16);
+    out.followers.reserve(follower_count);
+    for (uint32_t i = 0; i < follower_count; ++i) out.followers.push_back(r.text());
+    const uint32_t flags = r.word();
+    if ((flags & ~native_snapshot_flag_mask) != 0)
+        throw std::runtime_error("Native save snapshot has unknown flag bits");
+    out.party_hidden = (flags & 1u) != 0;
+    out.motion_through = (flags & 2u) != 0;
+    out.motion_fixed = (flags & 4u) != 0;
+    out.motion_above = (flags & 8u) != 0;
+    out.motion_opacity = int(r.count(255));
+    out.motion_speed = int(r.count(6));
+    for (auto& channel : out.screen_tone) channel = int(r.count(200));
+    const auto globals_count = r.count(200000);
+    for (uint32_t i = 0; i < globals_count; ++i) {
+        const int addr = r.number();
+        const int val = r.number();
+        if (addr < 2000000 || addr >= 3000000 || !out.globals.try_emplace(addr, val).second)
+            throw std::runtime_error("Invalid or duplicate native save snapshot global variable");
+    }
+    const auto strings_count = r.count(100000);
+    for (uint32_t i = 0; i < strings_count; ++i) {
+        const int addr = r.number();
+        auto text = r.text();
+        if (addr < 3000000 || addr >= 3100000 || !out.strings.try_emplace(addr, std::move(text)).second)
+            throw std::runtime_error("Invalid or duplicate native save snapshot string variable");
+    }
+    const auto sys_count = r.count(1000);
+    for (uint32_t i = 0; i < sys_count; ++i) {
+        const int id = r.number();
+        const int val = r.number();
+        if (id < 0 || id >= 1000 || !out.system_vars.try_emplace(id, val).second)
+            throw std::runtime_error("Invalid or duplicate native save snapshot system variable");
+    }
+    const auto sys_str_count = r.count(1000);
+    for (uint32_t i = 0; i < sys_str_count; ++i) {
+        const int id = r.number();
+        auto text = r.text();
+        if (id < 0 || id >= 1000 || !out.system_strings.try_emplace(id, std::move(text)).second)
+            throw std::runtime_error("Invalid or duplicate native save snapshot system string");
+    }
+    const auto pad_len = r.count(native_snapshot_max_pad);
+    if (pad_len > r.bytes.size())
+        throw std::runtime_error("Short native save snapshot padding");
+    r.bytes = r.bytes.subspan(pad_len);
+    if (!r.bytes.empty())
+        throw std::runtime_error("Unexpected trailing bytes in native save snapshot");
+    validate_native_save_snapshot(out);
+    return out;
+}
+
+NativeSaveSnapshot World::export_native_save_snapshot() const {
+    if (!on_map() || place.map_id < 0)
+        throw std::runtime_error("Cannot export native save snapshot when not on a map");
+    NativeSaveSnapshot out;
+    out.map_id = place.map_id;
+    const auto half = player_half();
+    out.hero_half_x = half.x;
+    out.hero_half_y = half.y;
+    out.facing = int(facing);
+    int effective_sec = playtime_seconds();
+    int effective_ms = playtime_millis();
+    if (runtime_sys29_seen) {
+        if (const auto it = sys.find(29); it != sys.end() && it->second != runtime_sys29_last) {
+            const int64_t rebased = std::max<int64_t>(0, int64_t(it->second) * 60);
+            effective_sec = int(std::min<int64_t>(rebased / 60, std::numeric_limits<int>::max()));
+            effective_ms = 0;
+        }
+    }
+    out.playtime_seconds = effective_sec;
+    out.playtime_millis = effective_ms;
+    out.hero_graphic = hero;
+    out.followers = followers;
+    out.party_hidden = party_hidden;
+    out.screen_tone = effects.screen_tone();
+    out.motion_opacity = motion.opacity;
+    out.motion_speed = motion.speed;
+    out.motion_through = motion.through;
+    out.motion_fixed = motion.fixed;
+    out.motion_above = motion.above;
+    for (const auto& [addr, val] : globals) {
+        if (addr >= 2000000 && addr < 3000000) out.globals.emplace(addr, val);
+    }
+    for (const auto& [id, text] : strings) {
+        if (id >= 0 && id < 100000) out.strings.emplace(3000000 + id, text);
+    }
+    for (const auto& [id, val] : sys) {
+        if (id >= 0 && id < 1000) out.system_vars.emplace(id, val);
+    }
+    out.system_vars[29] = effective_sec;
+    out.system_vars[30] = effective_ms;
+    for (const auto& [id, text] : system_strings) {
+        if (id >= 0 && id < 1000) out.system_strings.emplace(id, text);
+    }
+    validate_native_save_snapshot(out);
+    return out;
+}
+
+bool World::import_native_save_snapshot(const NativeSaveSnapshot& snapshot) try {
+    validate_native_save_snapshot(snapshot);
+    World restored(data, transfer(data, {-1, snapshot.hero_half_x / 2, snapshot.hero_half_y / 2, snapshot.map_id}));
+    restored.facing = Facing(snapshot.facing);
+    restored.motion.remainder = {snapshot.hero_half_x % 2, snapshot.hero_half_y % 2};
+    restored.hero = snapshot.hero_graphic;
+    restored.followers = snapshot.followers;
+    restored.party_hidden = snapshot.party_hidden;
+    restored.motion.opacity = snapshot.motion_opacity;
+    restored.motion.speed = snapshot.motion_speed;
+    restored.motion.through = snapshot.motion_through;
+    restored.motion.fixed = snapshot.motion_fixed;
+    restored.above_tiles = restored.motion.above = snapshot.motion_above;
+    restored.effects.tone_to = snapshot.screen_tone;
+    restored.effects.tone_from = snapshot.screen_tone;
+    restored.globals = snapshot.globals;
+    for (const auto& [addr, text] : snapshot.strings)
+        restored.strings[addr - 3000000] = text;
+    for (const auto& [id, val] : snapshot.system_vars) {
+        if (id == 29 || id == 30) continue;
+        restored.sys[id] = val;
+    }
+    for (const auto& [id, text] : snapshot.system_strings)
+        restored.system_strings[id] = text;
+    restored.save_dir = save_dir;
+    restored.games_saved = games_saved;
+    restored.games_loaded = games_loaded + 1;
+    restored.clock = restored.effects.now = clock;
+    restored.choice_frame = choice_frame;
+    const int64_t sub_frames = std::min<int64_t>(59, (int64_t(snapshot.playtime_millis) * 60 + 999) / 1000);
+    const int64_t saved_frames = int64_t(snapshot.playtime_seconds) * 60 + sub_frames;
+    restored.playtime_offset_frames = saved_frames - restored.playtime_frames();
+    restored.sync_runtime_system();
+    restored.epoch_frame = epoch_frame;
+    restored.host_epoch = host_epoch;
+    restored.automatic_pages.clear();
+    restored.check_automatic = true;
+    restored.slots = std::move(slots);
+    *this = std::move(restored);
+    return true;
+} catch (const std::exception&) {
+    return false;
+}
+
+std::vector<uint8_t> World::export_native_save(
+    std::string_view identity, uint16_t version,
+    std::optional<std::array<uint8_t, 20>> header) const {
+    NativeSaveEnvelope env;
+    env.identity = identity.empty() ? std::string("wolf-core") : std::string(identity);
+    env.version = version;
+    if (header) {
+        env.header = *header;
+    } else {
+        env.header = {0x12, 0x34, 0x00, 0x00, 0x00, 0x56, 85, 0x00, 3, 0x00,
+                      0x00, 7, 0x00, 0x00, 13, 0x00, 0x00, 0x00, 0x00, 0x00};
+    }
+    env.snapshot = encode_native_save_snapshot(export_native_save_snapshot());
+    return encode_native_save(env);
+}
+
+bool World::import_native_save(std::span<const uint8_t> input,
+                               NativeSaveEnvelope* envelope_out) try {
+    auto env = decode_native_save(input);
+    const auto snapshot = decode_native_save_snapshot(env.snapshot);
+    if (!import_native_save_snapshot(snapshot)) return false;
+    if (envelope_out) *envelope_out = std::move(env);
+    return true;
+} catch (const std::exception&) {
+    return false;
 }
 } // namespace wolf

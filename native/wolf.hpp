@@ -362,8 +362,34 @@ struct NativeSaveEnvelope {
     std::array<std::uint8_t, 20> header{};
 };
 
+struct NativeSaveSnapshot {
+    std::int32_t map_id = -1;
+    std::int32_t hero_half_x = 0;
+    std::int32_t hero_half_y = 0;
+    std::int32_t facing = 2;
+    std::int32_t playtime_seconds = 0; // Sys29
+    std::int32_t playtime_millis = 0;  // Sys30 (0..999)
+    std::string hero_graphic;
+    std::vector<std::string> followers;
+    bool party_hidden = false;
+    std::array<std::int32_t, 3> screen_tone{100, 100, 100};
+    std::int32_t motion_opacity = 255;
+    std::int32_t motion_speed = 3;
+    bool motion_through = false;
+    bool motion_fixed = false;
+    bool motion_above = false;
+    std::map<std::int32_t, std::int32_t> globals;       // 2000000..2999999
+    std::map<std::int32_t, std::string> strings;        // 3000000..3099999
+    std::map<std::int32_t, std::int32_t> system_vars;   // 0..999
+    std::map<std::int32_t, std::string> system_strings; // 0..999
+
+    bool operator==(const NativeSaveSnapshot&) const = default;
+};
+
 NativeSaveEnvelope decode_native_save(std::span<const std::uint8_t> input);
 std::vector<std::uint8_t> encode_native_save(const NativeSaveEnvelope& envelope);
+NativeSaveSnapshot decode_native_save_snapshot(std::span<const std::uint8_t> snapshot);
+std::vector<std::uint8_t> encode_native_save_snapshot(const NativeSaveSnapshot& snapshot);
 
 // Hosts supply a private directory outside the game. Tests may leave it empty.
 fs::path game_save_dir(const fs::path& base, const fs::path& game);

@@ -4270,6 +4270,222 @@ role)"}}
             catch (const std::exception&) { sav_rejected = true; }
             require(sav_rejected);
         }
+        // Format 3 .sav structured snapshot encode/decode, World bidirectional interop & bounds defense.
+        {
+            auto expect_throw = [](auto&& fn) {
+                bool threw = false;
+                try { fn(); }
+                catch (const std::exception&) { threw = true; }
+                require(threw);
+            };
+            // 1. Full structured snapshot codec round-trip (direct + inside Format 3 v158/v159 envelopes).
+            NativeSaveSnapshot snap;
+            snap.map_id = 1;
+            snap.hero_half_x = 9;
+            snap.hero_half_y = 7;
+            snap.facing = 6;
+            snap.playtime_seconds = 1234;
+            snap.playtime_millis = 500;
+            snap.hero_graphic = "CharaChip/Hero.png";
+            snap.followers = {"CharaChip/Ally1.png", "CharaChip/Ally2.png"};
+            snap.party_hidden = true;
+            snap.screen_tone = {80, 110, 145};
+            snap.motion_opacity = 180;
+            snap.motion_speed = 5;
+            snap.motion_through = true;
+            snap.motion_fixed = true;
+            snap.motion_above = true;
+            snap.globals = {{2000000, 42}, {2000099, -987654}, {2999999, 77}};
+            snap.strings = {{3000000, "Hero"}, {3000012, "日本語テスト"}, {3099999, ""}};
+            snap.system_vars = {{14, 1}, {29, 1234}, {30, 500}, {61, -1}};
+            snap.system_strings = {{0, "SysZero"}, {33, "BGM_01"}};
+
+            const auto raw_snap = encode_native_save_snapshot(snap);
+            require(decode_native_save_snapshot(raw_snap) == snap);
+
+            for (uint16_t ver : {uint16_t(158), uint16_t(159)}) {
+                NativeSaveEnvelope env;
+                env.header = {0x21, 0x43, 0x00, 0x00, 0x00, 0x65, 85, 0x00, 3, 0x00,
+                              0x00, 11, 0x00, 0x00, 19, 0x00, 0x00, 0x00, 0x00, 0x00};
+                env.identity = "WolfSample3739";
+                env.version = ver;
+                env.snapshot = raw_snap;
+                const auto sav = encode_native_save(env);
+                const auto env_out = decode_native_save(sav);
+                require(env_out.version == ver && env_out.identity == env.identity);
+                require(decode_native_save_snapshot(env_out.snapshot) == snap);
+            }
+
+            // 2. Minimal empty snapshot still satisfies Format 3 >= 139-byte envelope minimum.
+            NativeSaveSnapshot minimal;
+            minimal.map_id = 0;
+            NativeSaveEnvelope min_env;
+            min_env.header = {0x01, 0x02, 0x00, 0x00, 0x00, 0x03, 85, 0x00, 3, 0x00,
+                              0x00, 5, 0x00, 0x00, 9, 0x00, 0x00, 0x00, 0x00, 0x00};
+            min_env.identity = "min";
+            min_env.version = 159;
+            min_env.snapshot = encode_native_save_snapshot(minimal);
+            const auto min_sav = encode_native_save(min_env);
+            require(min_sav.size() >= 139);
+            require(decode_native_save_snapshot(decode_native_save(min_sav).snapshot) == minimal);
+
+            // 3. World bidirectional round-trip (export_native_save -> import_native_save).
+            World src(data, transfer(data, {-1, 2, 3, 1}));
+            src.attach_clock(0);
+            src.facing = Facing::right;
+            src.hero = "Chara/TestHero.png";
+            src.followers = {"Chara/FollowerA.png"};
+            src.party_hidden = true;
+            src.effects.tone_from = src.effects.tone_to = {90, 105, 130};
+            src.place.map.events = {Event{0, "sav_setup", 3, 3, {Page{}}}};
+            src.place.map.events.front().pages.front().commands = {
+                {121, 0, {2000001, 314, 0, 0}, {}},
+                {121, 0, {2000042, -2027, 0, 0}, {}},
+                {122, 0, {3000001, 0}, {"WolfInterop"}},
+                {122, 0, {3000005, 0}, {"SavedText"}},
+                {121, 0, {9000029, 75, 0, 0}, {}}, // rebase Sys29 to 75s
+                {121, 0, {2000003, 9000029, 0, 0}, {}}, // commit Sys29 rebase at t=0
+                {122, 0, {9900002, 0}, {"SysLabel"}}
+            };
+            src.interact();
+            require(!src.unsupported);
+            src.update(500); // +30 logical frames -> Sys29=75, Sys30=500
+            const auto src_snap = src.export_native_save_snapshot();
+            require(src_snap.map_id == 1 && src_snap.hero_half_x == 4 && src_snap.hero_half_y == 6);
+            require(src_snap.facing == int(Facing::right));
+            require(src_snap.playtime_seconds == 75 && src_snap.playtime_millis == 500);
+            require(src_snap.globals.at(2000001) == 314 && src_snap.globals.at(2000042) == -2027);
+            require(src_snap.strings.at(3000001) == "WolfInterop" && src_snap.strings.at(3000005) == "SavedText");
+            require(src_snap.system_strings.at(2) == "SysLabel");
+
+            const auto exported_sav = src.export_native_save("WolfSample3739", 159);
+            World dst(data, transfer(data, {-1, 1, 1, 0}));
+            dst.attach_clock(0);
+            dst.update(2000); // distinct clock on receiver
+            NativeSaveEnvelope imported_env;
+            require(dst.import_native_save(exported_sav, &imported_env));
+            require(imported_env.identity == "WolfSample3739" && imported_env.version == 159);
+            require(dst.games_loaded == 1);
+            require(dst.place.map_id == 1 && dst.player == Point{2, 3} && dst.facing == Facing::right);
+            require(dst.hero == "Chara/TestHero.png" && dst.followers == std::vector<std::string>{"Chara/FollowerA.png"});
+            require(dst.party_hidden && dst.effects.screen_tone() == std::array<int, 3>{90, 105, 130});
+            require(dst.global_number(1) == 314 && dst.global_number(42) == -2027);
+            require(dst.export_native_save_snapshot() == src_snap);
+
+            // Verify restored variables & Sys29/Sys30 via VM script expansion on dst.
+            dst.place.map.events = {Event{0, "sav_check", 3, 3, {Page{}}}};
+            dst.place.map.events.front().pages.front().commands = {
+                {101, 0, {}, {R"(\v[1] \v[42] \s[1] \s[5] \sys[29] \sys[30] \sysS[2])"}}
+            };
+            dst.interact();
+            require(!dst.unsupported && dst.message == "314 -2027 WolfInterop SavedText 75 500 SysLabel");
+
+            // 4. Truncation, bit-flip, trailing-byte & unrecognized-payload defense.
+            for (size_t cut = 0; cut < raw_snap.size(); ++cut) {
+                expect_throw([&] { (void)decode_native_save_snapshot(std::span(raw_snap).first(cut)); });
+            }
+            {
+                auto corrupted = raw_snap;
+                corrupted[corrupted.size() / 2] ^= 0x01;
+                expect_throw([&] { (void)decode_native_save_snapshot(corrupted); });
+            }
+            {
+                auto trailing = raw_snap;
+                trailing.push_back(0x00);
+                expect_throw([&] { (void)decode_native_save_snapshot(trailing); });
+            }
+            {
+                // Unrecognized raw Game.exe-like snapshot inside a valid Format 3 envelope.
+                NativeSaveEnvelope unknown_env;
+                unknown_env.header = min_env.header;
+                unknown_env.identity = "UnknownGameExe";
+                unknown_env.version = 159;
+                unknown_env.snapshot.resize(256);
+                for (size_t i = 0; i < unknown_env.snapshot.size(); ++i)
+                    unknown_env.snapshot[i] = uint8_t((i * 53 + 7) & 0xff);
+                const auto unknown_sav = encode_native_save(unknown_env);
+                expect_throw([&] { (void)decode_native_save_snapshot(unknown_env.snapshot); });
+                const auto before_fail = dst.export_native_save_snapshot();
+                require(!dst.import_native_save(unknown_sav));
+                require(dst.export_native_save_snapshot() == before_fail); // state preserved on failure
+            }
+
+            // 5. Out-of-bounds field rejection on encode and World import.
+            {
+                auto bad = snap; bad.map_id = -1;
+                expect_throw([&] { (void)encode_native_save_snapshot(bad); });
+            }
+            {
+                auto bad = snap; bad.hero_half_x = 20001;
+                expect_throw([&] { (void)encode_native_save_snapshot(bad); });
+            }
+            {
+                auto bad = snap; bad.facing = 3;
+                expect_throw([&] { (void)encode_native_save_snapshot(bad); });
+            }
+            {
+                auto bad = snap; bad.playtime_seconds = -1;
+                expect_throw([&] { (void)encode_native_save_snapshot(bad); });
+            }
+            {
+                auto bad = snap; bad.playtime_millis = 1000;
+                expect_throw([&] { (void)encode_native_save_snapshot(bad); });
+            }
+            {
+                auto bad = snap; bad.screen_tone[0] = 201;
+                expect_throw([&] { (void)encode_native_save_snapshot(bad); });
+            }
+            {
+                auto bad = snap; bad.motion_opacity = 256;
+                expect_throw([&] { (void)encode_native_save_snapshot(bad); });
+            }
+            {
+                auto bad = snap; bad.motion_speed = 7;
+                expect_throw([&] { (void)encode_native_save_snapshot(bad); });
+            }
+            {
+                auto bad = snap; bad.globals[1999999] = 1;
+                expect_throw([&] { (void)encode_native_save_snapshot(bad); });
+            }
+            {
+                auto bad = snap; bad.strings[3100000] = "x";
+                expect_throw([&] { (void)encode_native_save_snapshot(bad); });
+            }
+            {
+                auto bad = snap; bad.system_vars[1000] = 1;
+                expect_throw([&] { (void)encode_native_save_snapshot(bad); });
+            }
+            {
+                auto bad = snap; bad.system_strings[-1] = "x";
+                expect_throw([&] { (void)encode_native_save_snapshot(bad); });
+            }
+            {
+                auto bad = snap; bad.followers.assign(17, "Chara/A.png");
+                expect_throw([&] { (void)encode_native_save_snapshot(bad); });
+            }
+            {
+                // Valid snapshot schema, but map_id / coordinates invalid for this game's Data.
+                const auto before_fail = dst.export_native_save_snapshot();
+                auto bad_map = snap; bad_map.map_id = 9999;
+                require(!dst.import_native_save_snapshot(bad_map));
+                auto bad_pos = snap; bad_pos.hero_half_x = 19998; bad_pos.hero_half_y = 19998;
+                require(!dst.import_native_save_snapshot(bad_pos));
+                require(dst.export_native_save_snapshot() == before_fail);
+            }
+            {
+                // Crafted wire payload with valid FNV-1a checksum but unsupported schema version / unknown flags.
+                auto re_checksum = [](std::vector<uint8_t>& buf) {
+                    uint64_t hash = 14695981039346656037ull;
+                    for (size_t i = 12; i < buf.size(); ++i) hash = (hash ^ buf[i]) * 1099511628211ull;
+                    const uint32_t sum = uint32_t(hash);
+                    for (int i = 0; i < 4; ++i) buf[8 + size_t(i)] = uint8_t((sum >> (8 * i)) & 0xffu);
+                };
+                auto bad_ver = raw_snap;
+                bad_ver[4] = 2; // schema_version = 2
+                re_checksum(bad_ver);
+                expect_throw([&] { (void)decode_native_save_snapshot(bad_ver); });
+            }
+        }
     }
     // Virtual string file overlay: write, read back and list without touching Data.
     {
