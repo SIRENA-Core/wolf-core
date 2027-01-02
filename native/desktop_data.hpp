@@ -85,11 +85,14 @@ class DesktopData {
                     return result;
                 };
                 auto inspect = [](const std::wstring& wide) {
-                    struct Info { int bad = 0, kana = 0; } info;
+                    struct Info {
+                        int pua = 0, halfwidth = 0, kana = 0;
+                        int bad() const { return pua + halfwidth; }
+                    } info;
                     for (wchar_t c : wide) {
                         const uint32_t u = uint32_t(c);
-                        if ((u >= 0xe000 && u <= 0xf8ff) || u == 0xfffd ||
-                            (u >= 0xff61 && u <= 0xff9f)) ++info.bad;
+                        if ((u >= 0xe000 && u <= 0xf8ff) || u == 0xfffd) ++info.pua;
+                        else if (u >= 0xff61 && u <= 0xff9f) ++info.halfwidth;
                         if (u >= 0x3040 && u <= 0x30ff) ++info.kana;
                     }
                     return info;
@@ -112,14 +115,17 @@ class DesktopData {
                             gbk_shape = false;
                             break;
                         }
-                        // Kana in Shift-JIS is a strong signal; otherwise a
-                        // GB2312-shaped byte stream wins (common GBK text,
-                        // including fullwidth punctuation whose trail bytes
+                        // Kana in Shift-JIS is a strong signal even when valid
+                        // halfwidth katakana also appears; PUA/replacement chars
+                        // disqualify a decoding before halfwidth katakana does;
+                        // otherwise a GB2312-shaped byte stream wins (common GBK
+                        // text, including fullwidth punctuation whose trail bytes
                         // exceed 0xdf), and remaining streams prefer CP932.
-                        if (b.kana > a.kana && b.bad == 0) return to_utf8(wide932);
-                        if (a.bad > b.bad) return to_utf8(wide932);
+                        if (b.kana > a.kana && b.pua == 0) return to_utf8(wide932);
+                        if (a.pua != b.pua) return to_utf8(a.pua > b.pua ? wide932 : wide936);
+                        if (a.bad() > b.bad()) return to_utf8(wide932);
                         if (gbk_shape) return to_utf8(wide936);
-                        if (b.bad == 0) return to_utf8(wide932);
+                        if (b.bad() == 0) return to_utf8(wide932);
                         return to_utf8(wide936);
                     }
                     return to_utf8(ok936 ? wide936 : wide932);
