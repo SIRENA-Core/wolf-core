@@ -92,11 +92,37 @@ uv run --frozen python -m unittest discover -s tests -v
 .\build\Release\wolf-preview.exe $env:WOLF_SAMPLE --smoke-test
 ```
 
-## Compatibility Scope & Notice
+## Screenshots
 
-- **Verified Scope**: Tested across the official 3.739 loose sample and a broad set of WOLF 2.x / 3.x projects (DX v3–v5, v8 archives and loose directories) covering title flows, map traversal, 8-direction movement & collision, dialogue layout, common/parallel events, basic combat, and save/load flows. Visual, audio, and script fidelity vary across engine versions and custom event systems.
-- **Saves**: `wolf-preview` stores experimental `.wcs` saves under the SDL user data directory (`saves/`). Full bidirectional compatibility with original `.sav` progress files is still in progress. Headless tests use in-memory slots.
+<table>
+  <tr>
+    <td align="center"><img src="docs/assets/screenshots/wolfsample.png" alt="WOLF RPG Editor Official Sample" width="100%"/><br/><sub>WOLF RPG Editor Official Sample (3.739)</sub></td>
+    <td align="center"><img src="docs/assets/screenshots/madfather.png" alt="Mad Father" width="100%"/><br/><sub>マッドファーザー (Mad Father)</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/assets/screenshots/mermaid.png" alt="Mermaid Swamp" width="100%"/><br/><sub>人魚沼 (Mermaid Swamp)</sub></td>
+    <td align="center"><img src="docs/assets/screenshots/lieat.png" alt="LiEat" width="100%"/><br/><sub>LiEat</sub></td>
+  </tr>
+</table>
+
+## Compatibility Scope & Verified Titles
+
+- **Verified Scope**: Tested across the **official WOLF RPG Editor 3.739 sample** and **55 WOLF 2.x / 3.x titles** (DX v3–v5 / v8 archives, multi-pack `Data/*.wolf`, and loose directories) covering title flows, map traversal, 8-direction movement & collision, dialogue layout, common/parallel events, turn-based combat, and save/load flows. Visual, audio, and script fidelity vary across engine versions and custom event systems.
+- **Saves**: `wolf-preview` stores experimental `.wcs` saves under the SDL user data directory (`saves/`), and `wolf-core` provides structured Format 3 `.sav` import/export APIs. Headless tests use in-memory slots.
 - **No Copyrighted Assets**: This repository contains **zero copyrighted game data, fonts, or commercial assets**. Bring your own legally obtained game directories and test in isolated copies to keep original data intact.
+
+<details>
+<summary><b>Click to expand verified titles (original names only)</b></summary>
+
+| Group | Verified Original Titles |
+| --- | --- |
+| **Official Sample** | `WOLF RPG Editor Official Sample (3.739)` |
+| **Uri Series** | `人魚沼 (Mermaid Swamp)` · `Paranoiac` · `The Crooked Man` · `The Sand Man` · `The Boogie Man` · `The Hanged Man` |
+| **△○□× (Miwashiba)** | `LiEat` · `LiEat II` · `LiEat III` · `Alice Mare` · `1bitHeart` |
+| **Classic Adventure / Horror** | `マッドファーザー (Mad Father)` · `MISAO` (Original / Remake) · `明美譚 (Akemi-tan)` · `親鳥の子` · `人体ソザイ` · `真夜中の人形使い` · `赤ずきんの狼` · `かみさまの心臓` · `死ンデル嬢と魔法使い` · `孤島の人魚` · `桜色ものがたり` · `女子高生と時々幽霊ちゃん` · `幻夢の女王` · `止まない雨は` · `少女と魔女` |
+| **Additional Verified Titles** | `片道勇者 (One Way Heroics)` · `イキシテル` · `あだしのやしき` · `リフジン` · `追憶病院` · `ドブネズミアクターズ` · `しあわせな黒猫` · `幽霊と青年` · `じゃみじゃみ` · `かんがえるのやめよ` · `覚醒少年` · `罰` · `秘密` · `『』` · `Hash Beat Step` · `AMANI` · `Entity` · `SecreTalk` · `Natural+Complex` · `ChocolatE` |
+
+</details>
 
 ## Documentation & Licenses
 

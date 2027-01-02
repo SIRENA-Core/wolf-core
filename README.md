@@ -92,11 +92,37 @@ uv run --frozen python -m unittest discover -s tests -v
 .\build\Release\wolf-preview.exe $env:WOLF_SAMPLE --smoke-test
 ```
 
-## 兼容范围与边界
+## 运行截图
 
-- **已验证能力**：覆盖官方 3.739 散装样例及多类 WOLF 2.x / 3.x 工程（含 DX v3–v5、v8 封包与散装数据）的标题流程、地图移动、八方向与碰撞、对白与排版、公共与并行事件、基础战斗与存读流程。不同引擎版本与自定义脚本的画面、音效还原度仍存在差异。
-- **存档机制**：桌面预览器将实验性 `.wcs` 存档隔离写入 SDL 用户数据目录下的 `saves/`；完整兼容原版 `.sav` 进度互读仍在推进中。无头测试与回放默认使用内存槽位。
+<table>
+  <tr>
+    <td align="center"><img src="docs/assets/screenshots/wolfsample.png" alt="WOLF RPG Editor Official Sample" width="100%"/><br/><sub>WOLF RPG Editor Official Sample (3.739)</sub></td>
+    <td align="center"><img src="docs/assets/screenshots/madfather.png" alt="Mad Father" width="100%"/><br/><sub>マッドファーザー (Mad Father)</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/assets/screenshots/mermaid.png" alt="Mermaid Swamp" width="100%"/><br/><sub>人魚沼 (Mermaid Swamp)</sub></td>
+    <td align="center"><img src="docs/assets/screenshots/lieat.png" alt="LiEat" width="100%"/><br/><sub>LiEat</sub></td>
+  </tr>
+</table>
+
+## 兼容范围与已验证作品
+
+- **已验证能力**：累计覆盖 **WOLF RPG Editor 官方 3.739 样例** 及 **55 款** WOLF 2.x / 3.x 作品（含 DX v3–v5 / v8 封包、`Data/*.wolf` 多子包与散装数据），涵盖标题流程、地图移动、八方向与碰撞、对白与排版、公共与并行事件、回合战斗与存读流程。不同引擎版本与自定义脚本的画面、音效还原度仍存在差异。
+- **存档机制**：桌面预览器将实验性 `.wcs` 存档隔离写入 SDL 用户数据目录下的 `saves/`，并内置原版 Format 3 `.sav` 结构化导入/导出接口。无头测试与回放默认使用内存槽位。
 - **版权与素材声明**：本仓库**不包含任何受版权保护的游戏数据、字体或商业素材**。请使用者自行准备合法持有的游戏目录，并在隔离目录中进行测试以保护原始数据。
+
+<details>
+<summary><b>展开查看已验证作品列表（仅列原版名称）</b></summary>
+
+| 分类 | 已验证原版作品名称 |
+| --- | --- |
+| **官方样例** | `WOLF RPG Editor Official Sample (3.739)` |
+| **Uri 系列** | `人魚沼 (Mermaid Swamp)` · `Paranoiac` · `The Crooked Man` · `The Sand Man` · `The Boogie Man` · `The Hanged Man` |
+| **△○□× (Miwashiba)** | `LiEat` · `LiEat II` · `LiEat III` · `Alice Mare` · `1bitHeart` |
+| **经典探索 / 恐怖** | `マッドファーザー (Mad Father)` · `MISAO`（旧版 / 新版）· `明美譚 (Akemi-tan)` · `親鳥の子` · `人体ソザイ` · `真夜中の人形使い` · `赤ずきんの狼` · `かみさまの心臓` · `死ンデル嬢と魔法使い` · `孤島の人魚` · `桜色ものがたり` · `女子高生と時々幽霊ちゃん` · `幻夢の女王` · `止まない雨は` · `少女と魔女` |
+| **更多已验证作品** | `片道勇者 (One Way Heroics)` · `イキシテル` · `あだしのやしき` · `リフジン` · `追憶病院` · `ドブネズミアクターズ` · `しあわせな黒猫` · `幽霊と青年` · `じゃみじゃみ` · `かんがえるのやめよ` · `覚醒少年` · `罰` · `秘密` · `『』` · `Hash Beat Step` · `AMANI` · `Entity` · `SecreTalk` · `Natural+Complex` · `ChocolatE` |
+
+</details>
 
 ## 文档与许可
 

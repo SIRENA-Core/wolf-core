@@ -92,11 +92,37 @@ uv run --frozen python -m unittest discover -s tests -v
 .\build\Release\wolf-preview.exe $env:WOLF_SAMPLE --smoke-test
 ```
 
-## 互換範囲と注意事項
+## スクリーンショット
 
-- **検証済み範囲**：公式 3.739 サンプルおよび複数の WOLF 2.x / 3.x 作品（DX v3–v5 / v8 アーカイブ・展開データ）にて、タイトル遷移・マップ移動・8方向移動と当たり判定・メッセージ描画・コモン/並列イベント・基本戦闘・セーブ/ロードを確認しています。バージョンや独自演出により再現度には差があります。
-- **セーブ仕様**：デスクトッププレビューアは実験的な `.wcs` 形式を SDL ユーザーデータ配下の `saves/` に分離保存します。原作 `.sav` との完全な相互読込は開発中です。ヘッドレステストはインメモリスロットを使用します。
+<table>
+  <tr>
+    <td align="center"><img src="docs/assets/screenshots/wolfsample.png" alt="WOLF RPG Editor Official Sample" width="100%"/><br/><sub>WOLF RPG エディター公式サンプル (3.739)</sub></td>
+    <td align="center"><img src="docs/assets/screenshots/madfather.png" alt="Mad Father" width="100%"/><br/><sub>マッドファーザー (Mad Father)</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/assets/screenshots/mermaid.png" alt="Mermaid Swamp" width="100%"/><br/><sub>人魚沼 (Mermaid Swamp)</sub></td>
+    <td align="center"><img src="docs/assets/screenshots/lieat.png" alt="LiEat" width="100%"/><br/><sub>LiEat</sub></td>
+  </tr>
+</table>
+
+## 互換範囲・動作確認済みタイトル
+
+- **検証済み範囲**：**WOLF RPG エディター公式 3.739 サンプル**および **55 作品**の WOLF 2.x / 3.x タイトル（DX v3–v5 / v8 アーカイブ、`Data/*.wolf` 分割パック、展開データ）にて、タイトル遷移・マップ移動・8方向移動と当たり判定・メッセージ描画・コモン/並列イベント・ターン制戦闘・セーブ/ロードを確認しています。バージョンや独自演出により再現度には差があります。
+- **セーブ仕様**：デスクトッププレビューアは実験的な `.wcs` 形式を SDL ユーザーデータ配下の `saves/` に分離保存し、原作 Format 3 `.sav` の構造化インポート／エクスポート API を備えています。ヘッドレステストはインメモリスロットを使用します。
 - **著作権・素材について**：本リポジトリには**著作権で保護されたゲームデータ・フォント・商用素材は一切含まれていません**。利用者が正当に所持するデータを用い、元データを保護するため隔離ディレクトリで検証してください。
+
+<details>
+<summary><b>動作確認済みタイトル一覧を開く（原作タイトル表記）</b></summary>
+
+| カテゴリ | 動作確認済み原作タイトル |
+| --- | --- |
+| **公式サンプル** | `WOLF RPG Editor Official Sample (3.739)` |
+| **うり (Uri) 作品** | `人魚沼 (Mermaid Swamp)` · `Paranoiac` · `The Crooked Man` · `The Sand Man` · `The Boogie Man` · `The Hanged Man` |
+| **△○□× (みわしいば)** | `LiEat` · `LiEat II` · `LiEat III` · `Alice Mare` · `1bitHeart` |
+| **主要ホラー・探索作品** | `マッドファーザー (Mad Father)` · `MISAO`（旧版 / リメイク）· `明美譚 (Akemi-tan)` · `親鳥の子` · `人体ソザイ` · `真夜中の人形使い` · `赤ずきんの狼` · `かみさまの心臓` · `死ンデル嬢と魔法使い` · `孤島の人魚` · `桜色ものがたり` · `女子高生と時々幽霊ちゃん` · `幻夢の女王` · `止まない雨は` · `少女と魔女` |
+| **その他の確認済み作品** | `片道勇者 (One Way Heroics)` · `イキシテル` · `あだしのやしき` · `リフジン` · `追憶病院` · `ドブネズミアクターズ` · `しあわせな黒猫` · `幽霊と青年` · `じゃみじゃみ` · `かんがえるのやめよ` · `覚醒少年` · `罰` · `秘密` · `『』` · `Hash Beat Step` · `AMANI` · `Entity` · `SecreTalk` · `Natural+Complex` · `ChocolatE` |
+
+</details>
 
 ## ドキュメント・ライセンス
 
