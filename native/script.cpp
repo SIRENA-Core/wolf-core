@@ -89,7 +89,8 @@ bool parse_native_integer(std::string_view text, int& out) {
 
 std::string load_text_file(const fs::path& data, std::string raw_path) {
     std::replace(raw_path.begin(), raw_path.end(), '\\', '/');
-    if (raw_path.empty() || raw_path.find(':') != std::string::npos ||
+    if (raw_path.empty()) return "<NoFile>";
+    if (raw_path.find(':') != std::string::npos ||
         raw_path.find('\0') != std::string::npos)
         throw std::invalid_argument("Invalid file path");
     std::string_view view(raw_path);
@@ -99,7 +100,8 @@ std::string load_text_file(const fs::path& data, std::string raw_path) {
         (view[3] == 'A' || view[3] == 'a') && view[4] == '/')
         view.remove_prefix(5);
     const fs::path rel(std::u8string(view.begin(), view.end()));
-    if (rel.empty() || rel.has_root_path() ||
+    if (rel.empty()) return "<NoFile>";
+    if (rel.has_root_path() ||
         std::find(rel.begin(), rel.end(), "..") != rel.end())
         throw std::invalid_argument("Path traversal rejected");
     if (data.empty()) return "<NoFile>";
@@ -869,8 +871,12 @@ int World::picture_value(int id, int property) const {
     }
     if (property == 8) return it != startup_pictures.end() && pointer_over(*it);
     if (property == 9) return it != startup_pictures.end() ? 1 : 0;
+    if (property == 10) {
+        if (it == startup_pictures.end() || !it->file.empty() || it->simple_window) return -1;
+        return 1;
+    }
     if (it == startup_pictures.end()) {
-        if (property >= 0 && property <= 12 && property != 8 && property != 10) return 0;
+        if (property >= 0 && property <= 12) return 0;
         throw std::invalid_argument("Unsupported picture info property");
     }
     switch (property) {
@@ -899,7 +905,13 @@ bool World::variable_plus(const Command& cmd) {
     if ((position_query || precise) && info_type != 2) return false;
     const bool indirect_dest = (bits & 0x10) != 0;
     const int dest_addr = indirect_dest ? value(a[0]) : a[0];
+    int virtual_addr = -1, virtual_slot = 0;
     auto* dest = variable(dest_addr);
+    if (!dest && is_character_address(dest_addr)) {
+        virtual_addr = dest_addr;
+        virtual_slot = value(dest_addr);
+        dest = &virtual_slot;
+    }
     if (!dest && !(indirect_dest && variable(a[0]))) return false;
     const int op = int((bits >> 8) & 15);
     if (op > 8) return false;
@@ -967,6 +979,7 @@ bool World::variable_plus(const Command& cmd) {
     int next = *dest;
     if (!assign(next, result, op)) return false;
     *dest = (bits & 1) ? std::clamp(next, -999999, 999999) : next;
+    if (virtual_addr >= 0) write_character_address(virtual_addr, virtual_slot);
     if (in_parallel) check_automatic = true;
     return true;
 }
@@ -2390,6 +2403,84 @@ int World::random_inclusive(int a, int b) {
     return int(lo + int64_t(uint64_t(rng_state) % width));
 }
 
+bool World::is_character_address(int addr) {
+    if (addr < 9100000 || addr >= 9190010) return false;
+    const int who = addr < 9180000 ? (addr - 9100000) / 10 :
+                    addr < 9180010 ? -2 : addr >= 9190000 ? -1 : -3;
+    const int field = addr % 10;
+    return who != -3 && (field <= 3 || field == 6);
+}
+
+bool World::write_character_address(int addr, int val) {
+    if (!is_character_address(addr)) return false;
+    const int who = addr < 9180000 ? (addr - 9100000) / 10 :
+                    addr < 9180010 ? -2 : -1;
+    const int field = addr % 10;
+    if (who == -2) {
+        switch (field) {
+        case 0: player.x = val; motion.remainder.x = 0; return true;
+        case 1: player.y = val; motion.remainder.y = 0; return true;
+        case 2:
+            player.x = val >= 0 ? val / 2 : (val - 1) / 2;
+            motion.remainder.x = val - player.x * 2;
+            return true;
+        case 3:
+            player.y = val >= 0 ? val / 2 : (val - 1) / 2;
+            motion.remainder.y = val - player.y * 2;
+            return true;
+        case 6:
+            if (val >= 1 && val <= 9 && val != 5) facing = Facing(val);
+            return true;
+        default: return false;
+        }
+    }
+    const uint32_t id = who == -1 ? event_id : uint32_t(who);
+    auto& events = place.map.events;
+    auto found = std::find_if(events.begin(), events.end(),
+                              [id](const auto& e) { return e.id == id; });
+    if (found == events.end()) return true;
+    auto ensure_state = [&]() -> Motion& {
+        const auto* page = active_page(*found);
+        const auto page_idx = page ? size_t(page - found->pages.data()) : found->pages.size();
+        auto it = event_motion.find(id);
+        if (it == event_motion.end()) {
+            it = event_motion.emplace(id, initial_motion(*found, page)).first;
+        } else if (it->second.page != page_idx) {
+            const auto rem = it->second.remainder;
+            it->second = initial_motion(*found, page);
+            it->second.remainder = rem;
+        }
+        return it->second;
+    };
+    switch (field) {
+    case 0:
+        found->x = uint32_t(std::max(0, val));
+        if (auto it = event_motion.find(id); it != event_motion.end()) it->second.remainder.x = 0;
+        return true;
+    case 1:
+        found->y = uint32_t(std::max(0, val));
+        if (auto it = event_motion.find(id); it != event_motion.end()) it->second.remainder.y = 0;
+        return true;
+    case 2: {
+        const int tile = val >= 0 ? val / 2 : (val - 1) / 2;
+        found->x = uint32_t(std::max(0, tile));
+        ensure_state().remainder.x = val - tile * 2;
+        return true;
+    }
+    case 3: {
+        const int tile = val >= 0 ? val / 2 : (val - 1) / 2;
+        found->y = uint32_t(std::max(0, tile));
+        ensure_state().remainder.y = val - tile * 2;
+        return true;
+    }
+    case 6:
+        if (val >= 1 && val <= 9 && val != 5) ensure_state().direction = val;
+        return true;
+    default:
+        return false;
+    }
+}
+
 bool World::calculate(const Command& cmd) {
     const auto& a = cmd.args;
     const bool range = a.size() == 5 && (a[3] & ~0x700) == 0x10000;
@@ -2431,7 +2522,16 @@ bool World::calculate(const Command& cmd) {
     const int operation = flags & ~0x7d;
     if ((flags & 0x24) == 0x24 || (flags & 0x48) == 0x48) return false;
     int* dest = nullptr;
+    int virtual_addr = -1, virtual_slot = 0;
     bool indirect_invalid = false;
+    auto bind_dest = [&](int addr) {
+        dest = variable(addr);
+        if (!dest && is_character_address(addr)) {
+            virtual_addr = addr;
+            virtual_slot = value(addr);
+            dest = &virtual_slot;
+        }
+    };
     if (a.size() == 7 && a[0] == 1100000000) {
         // The extended mutable database form names a logical field.
         // Resolve each component separately so an invalid index cannot
@@ -2442,7 +2542,7 @@ bool World::calculate(const Command& cmd) {
         if (table >= db.state.size()) return false;
         dest = db.state[table].numeric_cell(row,field);
         if (dest && (flags & 16)) {
-            dest = variable(*dest);
+            bind_dest(*dest);
             indirect_invalid = !dest;
         }
     } else {
@@ -2450,13 +2550,18 @@ bool World::calculate(const Command& cmd) {
         if (a.size() == 7 && (a[4] || a[5] || a[6])) return false;
         if (flags & 16) {
             if (!variable(a[0])) return false;
-            dest = variable(value(a[0]));
+            bind_dest(value(a[0]));
             indirect_invalid = !dest;
         } else {
-            dest = variable(a[0]);
+            bind_dest(a[0]);
         }
     }
     if (!dest) return indirect_invalid;
+    auto finish = [&]() {
+        if (virtual_addr >= 0) write_character_address(virtual_addr, virtual_slot);
+        if (in_parallel) check_automatic = true;
+        return true;
+    };
     auto operand_value = [&](int raw, int literal, int indirect) {
         if (flags & literal) return raw;
         const int number = value(raw);
@@ -2471,8 +2576,7 @@ bool World::calculate(const Command& cmd) {
             : 0.0;
         if (deg < 0.0) deg += 3600.0;
         *dest = int(std::lround(deg)) % 3600;
-        if (in_parallel) check_automatic = true;
-        return true;
+        return finish();
     }
     if ((operation & 0x0f00) == 0x0a00 || (operation & 0x0f00) == 0x0b00) {
         // WOLF RPG sin/cos: angle is in tenths of a degree (0..3600), result is
@@ -2490,8 +2594,7 @@ bool World::calculate(const Command& cmd) {
         const double trig = ((operation & 0x0f00) == 0x0a00 ? std::sin(rad) : std::cos(rad)) * 1000.0;
         const int value_out = int(std::lround(trig));
         *dest = (flags & 1) ? std::clamp(value_out, -999999, 999999) : value_out;
-        if (in_parallel) check_automatic = true;
-        return true;
+        return finish();
     }
     if (flags & 2) {
         // Real-intermediate calculation mode (bit 1): evaluate RHS and assign
@@ -2533,8 +2636,7 @@ bool World::calculate(const Command& cmd) {
             return false;
         }
         *dest = int(out);
-        if (in_parallel) check_automatic = true;
-        return true;
+        return finish();
     }
     if (flags & 1) {
         int64_t rhs_val = operand;
@@ -2592,8 +2694,7 @@ bool World::calculate(const Command& cmd) {
             result = int(std::clamp<int64_t>(out, -999999, 999999));
         }
         *dest = result;
-        if (in_parallel) check_automatic = true;
-        return true;
+        return finish();
     }
     if (operation == 0x102 || operation == 0x202) {
         // Real intermediate mode with addition on the right has no fractional
@@ -2643,8 +2744,7 @@ bool World::calculate(const Command& cmd) {
         result = wrap_op(result, operand, assign_op);
     }
     *dest = flags & 1 ? std::clamp(result, -999999, 999999) : result;
-    if (in_parallel) check_automatic = true;
-    return true;
+    return finish();
 }
 
 bool World::loop(const Command& cmd) {

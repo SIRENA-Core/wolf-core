@@ -991,7 +991,7 @@ bool layout_caption(TitlePicture& layer, std::string source, const Startup& conf
     std::erase(source, '\r');
     if (source.ends_with('\n')) source.pop_back();
     static const std::regex control(
-        R"(<([LCR])>|\\(A[+-]|[EN])|\\(f|c|m|space|-|ax|ay|mx|my)\[(-?\d{1,6})\])");
+        R"(<([LCR])>|\\(A[+-]|[EN])|\\(f|c|m|space|-|ax|ay|mx|my)\[(-?\d{1,6})\]|\\(?:(?:sp|w)\[[^\]]*\]|[.!|><^]))");
     TitlePicture::CaptionRow row;
     row.size = std::clamp(config.height ? config.height/24 : 10,1,256);
     int next_y = 0, gap = -1, color = 0xffffff, current_font = 0;
@@ -1008,6 +1008,7 @@ bool layout_caption(TitlePicture& layer, std::string source, const Startup& conf
             const auto& m = *it;
             row.text.append(line,pos,m.position()-pos);
             pos = m.position()+m.length();
+            if (!m[1].matched && !m[2].matched && !m[3].matched) continue;
             if (m[3] == "c") {
                 const int rgb = choice_color(system,std::stoi(m[4]));
                 if (rgb >= 0) color = rgb;

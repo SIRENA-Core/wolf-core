@@ -453,6 +453,8 @@ private:
     bool title_picture(const Command& cmd);
     bool picture(const Command& cmd);
     bool effect(const Command& cmd);
+    static bool is_character_address(int addr);
+    bool write_character_address(int addr, int val);
     bool calculate(const Command& cmd);
     bool database(const Command& cmd);
     bool csv_io(const Command& cmd);

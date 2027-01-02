@@ -5344,6 +5344,89 @@ role)"}}
         require(tw.global_number(3) == int(uint32_t(100000) * uint32_t(100000)));
     }
 
+    // Writable character coordinate/facing addresses (9100000..9190009),
+    // op=124 picture info property 10 (text picture completion), text picture
+    // timing control stripping (\sp[N]/\> etc.), and op=122 empty/"Data/" file read.
+    {
+        auto tw = w;
+        tw.dismiss();
+        tw.place.map.events.resize(1);
+        tw.place.map.events.front().id = 3;
+        tw.place.map.events.front().x = 1;
+        tw.place.map.events.front().y = 2;
+        tw.place.map.events.front().pages.front().commands = {
+            // Indirect write to Hero X (9180000), Y (9180001), Facing (9180006)
+            {121, 0, {count + 10, 9180000, 0, 4}},
+            {121, 0, {count + 10, 7, 0, 20}},       // *9180000 = 7 (flags=16|4)
+            {121, 0, {count + 10, 1, 0, 0x104}},    // += 1 -> 9180001
+            {121, 0, {count + 10, 9, 0, 20}},       // *9180001 = 9
+            {121, 0, {count + 10, 5, 0, 0x104}},    // += 5 -> 9180006
+            {121, 0, {count + 10, 6, 0, 20}},       // *9180006 = 6 (right)
+            // Direct write to half-tile X (9180002 = 15 -> tile 7, rem 1)
+            {121, 0, {9180002, 15, 0, 4}},
+            // Indirect write to Map Event 3 X (9100030), Y (9100031), Facing (9100036)
+            {121, 0, {count + 11, 9100030, 0, 4}},
+            {121, 0, {count + 11, 4, 0, 20}},       // event 3 X = 4
+            {121, 0, {count + 11, 1, 0, 0x104}},    // 9100031
+            {121, 0, {count + 11, 5, 0, 20}},       // event 3 Y = 5
+            {121, 0, {count + 11, 5, 0, 0x104}},    // 9100036
+            {121, 0, {count + 11, 8, 0, 20}},       // event 3 facing = 8 (up)
+            // Missing event ID write (9100990) is a safe no-op
+            {121, 0, {count + 12, 9100990, 0, 4}},
+            {121, 0, {count + 12, 3, 0, 20}},
+            // Read back via op=124 character info
+            {124, 0, {count + 0, 0x1000, -2, 0}},   // hero tile X = 7
+            {124, 0, {count + 1, 0x1000, -2, 1}},   // hero tile Y = 9
+            {124, 0, {count + 2, 0x1000, -2, 2}},   // hero half X = 15
+            {124, 0, {count + 3, 0x1000, -2, 5}},   // hero facing = 6
+            {124, 0, {count + 4, 0x1000, 3, 0}},    // event 3 X = 4
+            {124, 0, {count + 5, 0x1000, 3, 1}},    // event 3 Y = 5
+            {124, 0, {count + 6, 0x1000, 3, 5}},    // event 3 facing = 8
+            // op=122 case 5 on empty path and "Data/" returns "<NoFile>" without halting
+            {122, 0, {3000010, 0x500}, {""}},
+            {122, 0, {3000011, 0x500}, {"Data/"}},
+            {101, 0, {}, {R"(\v[0] \v[1] \v[2] \v[3] \v[4] \v[5] \v[6] \s[10] \s[11])"}}
+        };
+        tw.player = {1, 1};
+        tw.facing = Facing::down;
+        tw.interact();
+        require(!tw.unsupported);
+        require(tw.message == "7 9 15 6 4 5 8 <NoFile> <NoFile>");
+        require(tw.player == Point{7, 9} && tw.player_half() == Point{15, 18});
+        require(tw.facing == Facing::right);
+
+        // Picture property 10 (text picture completion) + text picture \sp/\> stripping
+        Event pic_ev{91, "pic10", 0, 0, {Page{}}};
+        pic_ev.pages.front().trigger = 1;
+        pic_ev.pages.front().commands = {
+            // Show text picture #20 with timing controls \sp[18] and \>
+            {150, 0, {32, 20, 0, 1, 1, 1, 255, 10, 20, 100, 0}, {R"(\sp[18]\>Hello\w[5]!)"}},
+            // Show simple window picture #21 (<SQUARE>)
+            {150, 0, {48, 21, 0, 64, 32, 1, 255, 0, 0, 100, 0}, {"<SQUARE>"}},
+            // Query property 10 on text picture (1), simple window (-1), missing pic (-1)
+            {124, 0, {count + 20, 0x4000, 20, 10}},
+            {124, 0, {count + 21, 0x4000, 21, 10}},
+            {124, 0, {count + 22, 0x4000, 99, 10}},
+            {102, 0, {1}, {"done"}},
+            {401, 0, {2}},
+            {499, 0}
+        };
+        const auto pt = World::title_event(pic_ev, system);
+        require(pt.continuation != nullptr);
+        require(!pt.continuation->unsupported);
+        require(pt.continuation->global_number(20) == 1);
+        require(pt.continuation->global_number(21) == -1);
+        require(pt.continuation->global_number(22) == -1);
+        bool found_pic20 = false;
+        for (const auto& layer : pt.continuation->layers()) {
+            if (layer.id == 20) {
+                found_pic20 = true;
+                require(layer.text == "Hello!");
+            }
+        }
+        require(found_pic20);
+    }
+
 }
 int run_save_cli(const std::string& mode, const fs::path& game, const fs::path& save_dir) {
     const fs::path data = game / "Data";
